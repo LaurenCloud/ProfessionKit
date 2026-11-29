@@ -11,24 +11,38 @@ local detailWidth = 406
 local workspaceWidth = recipeListWidth + detailWidth + padding * 3
 local windowWidth = navigationWidth + workspaceWidth + padding * 2
 local workspaceTop = 24 + padding
-local recipeListTop = 124
-local materialsTop = 88
+local compactRecipeListTop = 114
+local recipeListTop = compactRecipeListTop
+local pinButtonTop = 62
+local pinButtonHeight = 28
+local materialsHeadingTop = pinButtonTop + pinButtonHeight + padding
+local materialsTop = materialsHeadingTop + 14 + padding
 local defaultMaximumVisibleRecipes = 12
-local recipeHorizontalPadding = 8
+local recipePadding = 11
+local recipeListTopInset = padding
 local recipeTileWidth = recipeListWidth - padding * 2
-local recipeRowHeight = 58
+local recipeIconSize, craftWheelSize = 22, 30
+local recipeLineHeight, recipeLineGap = 14, 2
+local recipeLineStride = recipeLineHeight + recipeLineGap
+local ledgerVerticalPadding = 11
+local compactRecipeHeight = 2 * ledgerVerticalPadding + recipeIconSize
+local recipeIconLeft = recipePadding + 1
+local recipeTextLeft = recipeIconLeft + recipeIconSize + 5
+local recipeRight = recipeTileWidth - recipePadding
 local craftWheelFramesPerMode = 64
-local recipeRowGap = 6
-local recipeRowStride = recipeRowHeight + recipeRowGap
-local recipeSectionHeight = 18 + recipeRowGap
+local listRowGap = 6
+local recipeRowStride = compactRecipeHeight + listRowGap
+local recipeWheelStep = 24
+local recipeScrollBarIdleSeconds, recipeScrollBarFadeSeconds = 2, 0.25
+local recipeSectionHeight = 18 + listRowGap
 local recipeSectionGap = 8
-local pinButtonWidth = 60
 local materialRowHeight = 22 + padding * 2
-local materialRowStride = materialRowHeight + padding
+local materialRowStride = materialRowHeight + listRowGap
 local professionRowHeight = 28 + padding * 2
+local stationBadgeRight = navigationWidth - padding * 3
 local professionRowStride = professionRowHeight + padding
 local professionListTop = 16 + padding * 2
-local controlHeight = 16 + padding * 2
+local controlHeight = 38
 local craftProgressHeight = 28
 local craftIdentityHeight = 28
 local craftingPanelHeight = craftIdentityHeight + craftProgressHeight + padding * 2
@@ -38,8 +52,12 @@ local skillAtlases = {[0] = "Professions-Icon-Skill-High", [1] = "Professions-Ic
 local colors = {
     panel = {0.65, 0.60, 0.51, 1}, inset = {0.34, 0.31, 0.27, 1},
     selected = {0.055, 0.055, 0.055, 1},
+    recipeDetail = {0.020, 0.020, 0.020, 1},
     border = {0.56, 0.51, 0.40, 1}, text = {1, 0.97, 0.90},
     muted = {0.74, 0.70, 0.61}, accent = {1, 0.82, 0}, error = {1, 0.35, 0.30},
+    white = {1, 1, 1},
+    noSkillUp = {0.65, 0.65, 0.65, 1},
+    trainingCap = {1, 0.55, 0.10},
     materialsAvailable = {0.49, 0.85, 0.47}, materialsMissing = {1, 0.38, 0.32},
 }
 local panelBackdrop = {
@@ -85,10 +103,179 @@ local function Hint(frame, title, body)
     frame:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
-local function Button(parent, label, width, height, x, y, callback, style)
+local function HideRecipeScrollBarArtwork(bar)
+    if bar.hideTimer then
+        bar.hideTimer:Cancel()
+        bar.hideTimer = nil
+    end
+    bar.dragging = false
+    bar:SetScript("OnUpdate", nil)
+    bar.track:Hide()
+    bar:SetAlpha(0)
+end
+
+local function FadeRecipeScrollBarArtwork(bar)
+    local alpha = 1 - (GetTime() - bar.fadeStarted) / recipeScrollBarFadeSeconds
+    if alpha <= 0 then
+        HideRecipeScrollBarArtwork(bar)
+    else
+        bar:SetAlpha(alpha)
+        bar.track:SetAlpha(alpha)
+    end
+end
+
+local function ShowRecipeScrollBarArtwork(bar)
+    if not bar:IsShown() then return end
+    if bar.hideTimer then
+        bar.hideTimer:Cancel()
+        bar.hideTimer = nil
+    end
+    bar:SetScript("OnUpdate", nil)
+    bar:SetAlpha(1)
+    bar.track:SetAlpha(1)
+    bar.track:Show()
+    if not bar.dragging then
+        bar.hideTimer = C_Timer.NewTimer(recipeScrollBarIdleSeconds, function()
+            bar.hideTimer = nil
+            bar.fadeStarted = GetTime()
+            bar:SetScript("OnUpdate", FadeRecipeScrollBarArtwork)
+        end)
+    end
+end
+
+local function ScrollRecipesWithWheel(_, delta)
+    if not UI.recipeScrollBar:IsShown() then return end
+    UI.recipeScrollOffset = (UI.recipeScrollOffset or 0) - delta * recipeWheelStep
+    UI.LayoutWindow()
+    ShowRecipeScrollBarArtwork(UI.recipeScrollBar)
+end
+
+local function BuildRecipeScrollBar()
+    local bar = CreateFrame("Slider", nil, UI.list)
+    UI.recipeScrollBar = bar
+    bar:SetFrameLevel(UI.recipeListContent:GetFrameLevel() + 2)
+    bar:SetWidth(padding)
+    bar:SetOrientation("VERTICAL")
+    bar:EnableMouse(true)
+    bar:EnableMouseWheel(true)
+    bar:SetScript("OnMouseWheel", ScrollRecipesWithWheel)
+    bar:SetScript("OnMouseDown", function(self, button)
+        if button ~= "LeftButton" then return end
+        self.dragging = true
+        ShowRecipeScrollBarArtwork(self)
+    end)
+    bar:SetScript("OnMouseUp", function(self, button)
+        if button ~= "LeftButton" then return end
+        self.dragging = false
+        ShowRecipeScrollBarArtwork(self)
+    end)
+    -- The selected tile covers the track as it joins the detail panel. The thumb stays draggable above it.
+    bar.track = UI.list:CreateTexture(nil, "ARTWORK")
+    bar.track:SetPoint("CENTER", bar, "CENTER")
+    bar.track:SetColorTexture(0.32, 0.29, 0.23, 1)
+    bar:SetThumbTexture("Interface\\Buttons\\WHITE8X8")
+    bar:GetThumbTexture():SetColorTexture(unpack(colors.border))
+    bar:SetScript("OnValueChanged", function(self, value)
+        if self.updating or value == UI.recipeScrollOffset then return end
+        UI.recipeScrollOffset = value
+        UI.LayoutWindow()
+    end)
+    bar:SetScript("OnHide", HideRecipeScrollBarArtwork)
+    HideRecipeScrollBarArtwork(bar)
+    bar:Hide()
+end
+
+local maximumRecipeSkill = {}
+
+local function BuildSkillSlider()
+    local slider = CreateFrame("Slider", nil, UI.workspace)
+    UI.skillSlider = slider
+    slider:SetSize(286, 18)
+    slider:SetPoint("TOPLEFT", UI.workspace, "TOPLEFT", 76, -(compactRecipeListTop - 3))
+    Text(slider, "Max skill", 60, padding - 76, 2, 11, colors.muted)
+    slider:SetOrientation("HORIZONTAL")
+    slider:EnableMouse(true)
+    slider:SetValueStep(1)
+    slider:SetObeyStepOnDrag(true)
+    local track = slider:CreateTexture(nil, "BACKGROUND")
+    track:SetSize(268, 3)
+    track:SetPoint("CENTER")
+    track:SetColorTexture(unpack(colors.border))
+    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+    slider:GetThumbTexture():SetSize(18, 24)
+    slider.labels = {}
+    slider:SetScript("OnValueChanged", function(self, value)
+        if self.updating or not self.professionID then return end
+        local limit = self.stops[math.floor(value + 0.5)] or "all"
+        if limit == self.currentSkill then limit = nil end
+        if maximumRecipeSkill[self.professionID] == limit then return end
+        maximumRecipeSkill[self.professionID] = limit
+        UI.recipeScrollOffset = 0
+        addon.Client.WithRefreshItems(UI.RefreshList, false, true)
+    end)
+    Hint(slider, "Maximum recipe skill", "Show recipes requiring up to the selected skill. Stops include your skill, training milestones and rank caps. All also includes recipes with an unknown requirement.")
+end
+
+local function UpdateSkillSlider(profession)
+    local slider = UI.skillSlider
+    local showSlider = addon.state.showUnlearned == true
+    slider:SetShown(showSlider)
+    local listTop = showSlider and compactRecipeListTop + 38 or compactRecipeListTop
+    if listTop ~= recipeListTop then
+        recipeListTop = listTop
+        UI.list:ClearAllPoints()
+        UI.list:SetPoint("TOPLEFT", UI.workspace, "TOPLEFT", padding, -recipeListTop)
+    end
+    if not showSlider then return end
+    slider.updating = true
+    slider.professionID = profession and profession.id
+    slider.currentSkill = profession and profession.rank
+    local saved = maximumRecipeSkill[slider.professionID]
+    local stops, seen = {}, {}
+    local function Add(level)
+        if type(level) == "number" and level > 0 and not seen[level] then
+            stops[#stops + 1] = level
+            seen[level] = true
+        end
+    end
+    for _, level in ipairs(addon.professionSkillMilestones[slider.professionID] or {}) do Add(level) end
+    if profession then Add(profession.rank); Add(profession.maximum) end
+    Add(saved)
+    local limit = saved
+    if limit == nil and profession then limit = profession.rank end
+    table.sort(stops)
+    slider.stops = stops
+    local count = #stops + 1 -- The final stop clears the limit.
+    local selected = count
+    slider:SetMinMaxValues(1, math.max(2, count))
+    for index = 1, count do
+        local label = slider.labels[index]
+        if not label then
+            label = Text(slider, "", 32, 0, 0, 10)
+            label:SetJustifyH("CENTER")
+            slider.labels[index] = label
+        end
+        label:ClearAllPoints()
+        label:SetPoint("TOP", slider, "TOPLEFT", 9 + (index - 1) * (slider:GetWidth() - 18) / math.max(1, count - 1), -18)
+        label:SetText(stops[index] and tostring(stops[index]) or "All")
+        if stops[index] and stops[index] == limit then selected = index end
+        label:Show()
+    end
+    for index = count + 1, #slider.labels do slider.labels[index]:Hide() end
+    slider:SetValue(selected)
+    slider:SetEnabled(profession ~= nil)
+    slider.updating = false
+end
+
+local function SetButtonAvailable(button, available)
+    button:SetEnabled(available)
+    button:SetAlpha(available and 1 or 0.4)
+end
+
+local function Button(parent, label, width, height, x, y, callback, style, rowFontSize)
     local isRow = style == "row"
-    local isQuantity = style == "quantity"
-    local template = isRow and "BackdropTemplate" or (isQuantity and "UIPanelSquareButton,BackdropTemplate" or "UIPanelButtonTemplate,BackdropTemplate")
+    local isSquare = style == "square"
+    local template = isRow and "BackdropTemplate" or (isSquare and "UIPanelSquareButton,BackdropTemplate" or "UIPanelButtonTemplate,BackdropTemplate")
     local button = CreateFrame("Button", nil, parent, template)
     button:SetSize(width, height)
     button:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
@@ -97,9 +284,10 @@ local function Button(parent, label, width, height, x, y, callback, style)
         button:SetBackdropColor(unpack(colors.inset))
         button:SetBackdropBorderColor(unpack(colors.border))
         button:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-        button.label = Text(button, label, width - 12, 6, (height - 14) / 2, 13)
+        local fontSize = rowFontSize or 13
+        button.label = Text(button, label, width - 12, 6, (height - fontSize - 1) / 2, fontSize)
         button.label:SetJustifyH("CENTER")
-    elseif isQuantity then
+    elseif isSquare then
         -- Square artwork keeps its proportions; the ordinary red button uses
         -- wide-button textures that look squeezed at this width.
         button.icon:Hide()
@@ -117,31 +305,73 @@ local function Button(parent, label, width, height, x, y, callback, style)
         button:SetBackdropBorderColor(1, 0.82, 0, 0)
     end
     button:SetScript("OnClick", callback)
-    function button:Active(active)
+    function button:Active(active, selectedColor)
+        active = not not active
+        if self.selectionActive == active then return end
+        self.selectionActive = active
         if isRow then
             self:SetBackdrop(active and selectedPanelBackdrop or panelBackdrop)
             self:SetBackdropBorderColor(unpack(active and colors.accent or colors.border))
-            self:SetBackdropColor(unpack(active and colors.selected or colors.inset))
+            self:SetBackdropColor(unpack(active and (selectedColor or colors.selected) or colors.inset))
             self.label:SetTextColor(unpack(active and colors.accent or colors.text))
         else
             self:SetBackdropBorderColor(1, 0.82, 0, active and 1 or 0)
             self.label:SetTextColor(unpack(colors.accent))
         end
     end
-    function button:Available(available)
-        self:SetEnabled(available)
-        self:SetAlpha(available and 1 or 0.4)
-    end
+    button.Available = SetButtonAvailable
     return button
 end
 
-local function CreateTabConnector(button)
+local function CraftButton(width, label, callback)
+    local button = CreateFrame("Button", nil, UI.detail, "BackdropTemplate")
+    button:SetSize(width, controlHeight)
+    button:SetBackdrop(selectedPanelBackdrop)
+    button:SetBackdropBorderColor(unpack(colors.border))
+    if label then
+        button:SetBackdropColor(0.37, 0.075, 0.055, 1)
+        button.label = button:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        button.label:SetSize(width - 8, 16)
+        button.label:SetPoint("CENTER", button, "CENTER", 0, 0)
+        button.label:SetJustifyH("CENTER")
+        button.label:SetTextColor(unpack(colors.accent))
+        button.label:SetText(label)
+    else
+        button:SetBackdropColor(0.13, 0.12, 0.10, 1)
+    end
+    button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    local pressed = button:CreateTexture(nil, "ARTWORK")
+    pressed:SetColorTexture(0, 0, 0, 0.25)
+    pressed:SetAllPoints(button)
+    button:SetPushedTexture(pressed)
+    button:SetScript("OnClick", callback)
+    button.Available = SetButtonAvailable
+    return button
+end
+
+local function QuantityButton(increment)
+    local button = CraftButton(controlHeight, nil, function()
+        UI.SetQuantity((tonumber(UI.quantity:GetText()) or 1) + increment)
+    end)
+    local function Stroke(width, height)
+        local stroke = button:CreateTexture(nil, "OVERLAY")
+        stroke:SetSize(width, height)
+        stroke:SetPoint("CENTER", button, "CENTER", 0, 0)
+        stroke:SetColorTexture(1, 0.82, 0, 1)
+    end
+    Stroke(12, 2)
+    if increment > 0 then Stroke(2, 12) end
+    return button
+end
+
+local function CreateTabConnector(button, color)
     -- Cover the tab's right edge and the adjacent content panel's left border.
     local connector = CreateFrame("Frame", nil, button, "BackdropTemplate")
+    connector:EnableMouse(false)
     connector:SetSize(12, button:GetHeight() - 6)
     connector:SetPoint("TOPRIGHT", button, "TOPRIGHT", 6, -3)
     connector:SetBackdrop({bgFile = selectedPanelBackdrop.bgFile})
-    connector:SetBackdropColor(unpack(colors.selected))
+    connector:SetBackdropColor(unpack(color))
     connector:Hide()
     return connector
 end
@@ -160,24 +390,28 @@ local function Edit(parent, width, height, x, y, inset)
     return edit
 end
 
-local function Place(frame, parent, x, y)
+local function Anchor(frame, point, parent, relativePoint, x, y)
+    if frame:GetNumPoints() == 1 then
+        local oldPoint, oldParent, oldRelativePoint, oldX, oldY = frame:GetPoint()
+        if oldPoint == point and oldParent == parent and oldRelativePoint == relativePoint
+            and math.abs(oldX - x) < 0.001 and math.abs(oldY - y) < 0.001 then return end
+    end
     frame:ClearAllPoints()
-    frame:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
+    frame:SetPoint(point, parent, relativePoint, x, y)
 end
 
-local function CenterText(text, parent, x, verticalOffset)
-    text:ClearAllPoints()
-    text:SetPoint("LEFT", parent, "LEFT", x, verticalOffset or 0)
-    text:SetHeight(16)
+local function Place(frame, parent, x, y)
+    Anchor(frame, "TOPLEFT", parent, "TOPLEFT", x, -y)
 end
 
-local function SkillEstimate(recipe)
-    return tostring(math.floor(recipe.skillEstimate))
+local function CenterText(text, parent, x, verticalOffset, height)
+    Anchor(text, "LEFT", parent, "LEFT", x, verticalOffset or 0)
+    text:SetHeight(height or 16)
 end
 
 local function CreateCraftWheel(parent)
     local wheel = CreateFrame("Frame", nil, parent)
-    wheel:SetSize(30, 30)
+    wheel:SetSize(craftWheelSize, craftWheelSize)
     wheel:EnableMouse(false)
     wheel.artwork = wheel:CreateTexture(nil, "OVERLAY")
     wheel.artwork:SetSize(wheel:GetWidth(), wheel:GetHeight())
@@ -225,26 +459,47 @@ local function SetTooltipLink(frame, link)
 end
 
 local function CreateRecipeButton(index)
-    local button = Button(UI.recipeListContent, "", recipeTileWidth, recipeRowHeight, padding, padding + (index - 1) * recipeRowStride, function(self)
+    local button = Button(UI.recipeListContent, "", recipeTileWidth, compactRecipeHeight, padding, padding + (index - 1) * recipeRowStride, function(self)
         addon.state.selected = self.recipe.id
         UI.RefreshList()
+        addon.PrepareSelectedProfession()
     end, "row")
     button.label:Hide()
+    button.selectionStripe = button:CreateTexture(nil, "ARTWORK")
+    button.selectionStripe:SetPoint("LEFT", button, "LEFT", 2, 0)
+    button.selectionStripe:SetColorTexture(colors.accent[1], colors.accent[2], colors.accent[3], 1)
+    button.selectionStripe:Hide()
     button.icon = button:CreateTexture(nil, "ARTWORK")
-    button.icon:SetSize(22, 22)
-    button.icon:SetPoint("LEFT", recipeHorizontalPadding, 10)
+    button.icon:SetSize(recipeIconSize, recipeIconSize)
     button.skillIcon = button:CreateTexture(nil, "ARTWORK")
+    button.noSkillUp = Text(button, "–", UI.skillIconWidths[skillAtlases[2]], 0, 0, 12, colors.noSkillUp)
+    button.noSkillUp:SetJustifyH("CENTER")
+    button.noSkillUp:SetWordWrap(false)
     button.count = Text(button, "", 40, 0, 0, 12)
     button.name = Text(button, "", 250, 0, 0, 12)
-    button.skillEstimate = Text(button, "", 100, 0, 0, 11, colors.muted)
-    button.prices = Text(button, "", 200, 0, 0, 11, colors.muted)
-    button.prices:SetJustifyH("RIGHT")
+    button.requiredSkill = Text(button, "", 100, 0, 0, 11, colors.error)
+    button.requiredSkill:SetWordWrap(false)
+    button.rankValue = Text(button, "", 1, 0, 0, 11)
+    button.rankValue:SetWordWrap(false)
+    button.rankValue:SetJustifyH("RIGHT")
+    button.batchSaleValue = Text(button, "", 1, 0, 0, 11)
+    button.batchSaleValue:SetWordWrap(false)
+    button.batchSaleValue:SetJustifyH("RIGHT")
     button.count:SetWordWrap(false)
-    button.name:SetWordWrap(false)
-    button.skillEstimate:SetWordWrap(false)
-    button.prices:SetWordWrap(false)
-    button.connector = CreateTabConnector(button)
+    button.name:SetWordWrap(true)
+    button.connector = CreateTabConnector(button, colors.recipeDetail)
     UI.recipeButtons[index] = button
+end
+
+function UI.CreateFieldKitIcon(parent, size, layer)
+    local icon = parent:CreateTexture(nil, layer)
+    icon:SetTexture("Interface\\AddOns\\ProfessionKit\\MinimapIcon.tga")
+    icon:SetSize(size, size)
+    local mask = parent:CreateMaskTexture()
+    mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    mask:SetAllPoints(icon)
+    icon:AddMaskTexture(mask)
+    return icon
 end
 
 function UI.Build()
@@ -252,6 +507,7 @@ function UI.Build()
     local frame = CreateFrame("Frame", "ProfessionKitFrame", UIParent, "BasicFrameTemplate")
     UI.frame = frame
     frame:Hide()
+    frame:HookScript("OnShow", function() addon.Diagnostics.ObserveWindow("opened") end)
     frame:SetSize(windowWidth, 500)
     frame:SetPoint("CENTER")
     frame:SetScale(math.min(1, (UIParent:GetWidth() - 40) / windowWidth, (UIParent:GetHeight() - 60) / 500))
@@ -271,6 +527,8 @@ function UI.Build()
         SavePosition()
     end)
     frame.TitleText:SetText("ProfessionKit")
+    local titleIcon = UI.CreateFieldKitIcon(frame, 16, "OVERLAY")
+    titleIcon:SetPoint("RIGHT", frame.TitleText, "CENTER", -math.ceil(frame.TitleText:GetUnboundedStringWidth() / 2) - 4, 0)
     SetTextureWithAddressModeOptions(frame.Bg, "Profession-Background-Overview")
     frame.CloseButton:SetScript("OnClick", function() frame:Hide() end)
     if ProfessionKitDB.position then
@@ -279,7 +537,13 @@ function UI.Build()
         frame:SetPoint(position[1], UIParent, position[2], position[3], position[4])
     end
     tinsert(UISpecialFrames, "ProfessionKitFrame")
-    UI.native = Button(frame, "Original window", 132, 22, windowWidth - 168, 2, function() addon.Native() end)
+    UI.native = Button(frame, "Vanilla professions", 174, 22, windowWidth - 210, 2, function() addon.Native() end)
+    local backArrow = UI.native:CreateTexture(nil, "OVERLAY")
+    backArrow:SetTexture("Interface\\MINIMAP\\MiniMap-QuestArrow")
+    backArrow:SetTexCoord(4 / 32, 27 / 32, 4 / 32, 27 / 32)
+    backArrow:SetRotation(math.pi / 2)
+    backArrow:SetSize(11, 11)
+    backArrow:SetPoint("RIGHT", UI.native.label, "CENTER", -math.ceil(UI.native.label:GetUnboundedStringWidth() / 2) - 4, 0)
 
     UI.workspace = Panel(frame, workspaceWidth, 450, navigationWidth + padding, workspaceTop, colors.selected, selectedPanelBackdrop)
     UI.navigation = Panel(frame, navigationWidth, 450, padding, workspaceTop)
@@ -296,10 +560,10 @@ function UI.Build()
         button.label:SetWordWrap(false)
         button.label:SetJustifyH("LEFT")
         button.rank = Text(button, "", navigationWidth - padding * 3 - 48, 48, padding + 18, 10, colors.muted)
-        button.connector = CreateTabConnector(button)
+        button.connector = CreateTabConnector(button, colors.selected)
         button.station = CreateFrame("Frame", nil, button, "BackdropTemplate")
         button.station:SetSize(20, 20)
-        button.station:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -padding, 5)
+        button.station:SetPoint("BOTTOMRIGHT", button, "BOTTOMLEFT", stationBadgeRight, 5)
         button.station:SetBackdrop({edgeFile = panelBackdrop.edgeFile, edgeSize = 8})
         button.station:EnableMouse(true)
         button.station.icon = button.station:CreateTexture(nil, "ARTWORK")
@@ -308,47 +572,79 @@ function UI.Build()
         button.station:Hide()
         UI.professionButtons[index] = button
     end
-    UI.title = Text(UI.workspace, "Choose a profession", recipeListWidth - 110, padding, padding, 21, colors.accent)
-    UI.rank = Text(UI.workspace, "", 98, recipeListWidth - 86, padding + 4, 13, colors.accent)
+    local professionLevelWidth = 136
+    UI.title = Text(UI.workspace, "Choose a profession", recipeListWidth - professionLevelWidth - padding, padding, padding, 21, colors.accent)
+    UI.rank = Text(UI.workspace, "", professionLevelWidth, padding + recipeListWidth - professionLevelWidth, padding + 4, 13, colors.accent)
     UI.rank:SetJustifyH("RIGHT")
-    UI.search = Edit(UI.workspace, recipeListWidth, 28, padding, 44, 6)
-    UI.searchPlaceholder = Text(UI.search.background, "Search recipes", recipeListWidth - 12, 6, 6, 11, colors.muted)
+    UI.search = Edit(UI.workspace, recipeListWidth - 104, 28, padding, 44, 6)
+    UI.searchPlaceholder = Text(UI.search, "Search recipes", recipeListWidth - 116, 0, 0, 11, colors.muted)
+    CenterText(UI.searchPlaceholder, UI.search, 0, 0, 14)
+    UI.loadRecipes = Button(UI.workspace, "Load recipes", 98, 28, 268, 44, function() addon.PrepareSelectedProfession() end, "row", 11)
+    UI.loadRecipes:Hide()
+    UI.showUnlearned = CreateFrame("CheckButton", nil, UI.workspace, "UICheckButtonTemplate")
+    UI.showUnlearned:SetSize(24, 24)
+    UI.showUnlearned:SetPoint("TOPLEFT", UI.workspace, "TOPLEFT", 273, -79)
+    UI.showUnlearned:SetHitRectInsets(0, -67, 0, 0)
+    Text(UI.showUnlearned, "Unlearned", 68, 26, 5, 11)
+    UI.showUnlearned:SetScript("OnClick", function(self)
+        local started = debugprofilestop and debugprofilestop()
+        addon.state.showUnlearned = self:GetChecked() == true
+        if addon.state.showUnlearned then maximumRecipeSkill = {} end
+        UpdateSkillSlider(UI.selectedProfession)
+        addon.Client.WithRefreshItems(UI.RefreshList, true, true)
+        addon.Diagnostics.ObserveWindow("unlearnedChanged", started)
+    end)
+    Hint(UI.showUnlearned, "Show unlearned recipes", "Browse recipes you can learn. Pinned recipes stay visible when this filter is off.")
     UI.search:SetScript("OnTextChanged", function(self)
         addon.state.query = self:GetText()
         UI.searchPlaceholder:SetShown(self:GetText() == "")
         UI.recipeScrollOffset = 0
         UI.RefreshList()
     end)
-    Text(UI.workspace, "Sort", 28, padding, 91, 11, colors.muted)
-    UI.skillSort = Button(UI.workspace, "Skill-ups", 78, 28, 44, 84, function() addon.state.sort = "skill"; UI.recipeScrollOffset = 0; UI.RefreshList() end, "row")
-    UI.priceSort = Button(UI.workspace, "Prices", 62, 28, 128, 84, function() addon.state.sort = "auction"; UI.recipeScrollOffset = 0; UI.RefreshList() end, "row")
-    Hint(UI.skillSort, "Estimated skill-ups", "Ranks one craft, or all available crafts when × Quantity is checked. Ranking weights: orange 1, yellow 0.5, green 0.2 per craft. These are estimates, not measured probabilities. Capped by your trained skill limit and the recipe's gray threshold when known. Row estimates always show the total from your available materials.")
-    Hint(UI.priceSort, "Auction value", "Ranks the outputs of one craft, or all available crafts when × Quantity is checked. Uses minimum output for variable yields. This is gross listing value, not profit or guaranteed sales. Row totals always use your available materials; each is per output item. Missing prices sort last.")
-    UI.multiplyByQuantity = CreateFrame("CheckButton", nil, UI.workspace, "UICheckButtonTemplate")
-    UI.multiplyByQuantity:SetSize(24, 24)
-    UI.multiplyByQuantity:SetPoint("TOPLEFT", 208, -86)
-    UI.multiplyByQuantity:SetHitRectInsets(0, -108, 0, 0)
-    Text(UI.workspace, "× Quantity", 108, 234, 91, 11)
-    UI.multiplyByQuantity:SetScript("OnClick", function(self)
-        addon.state.multiplyByQuantity = self:GetChecked()
-        UI.recipeScrollOffset = 0
-        UI.RefreshList()
-    end)
-    Hint(UI.multiplyByQuantity, "Multiply ranking by quantity", "Checked: rank the full batch your materials can supply. Unchecked: rank one craft, including all items it produces. All learned recipes stay visible. Tied scores still sort by available quantity. Counts and row totals continue to describe your available materials.")
+    Text(UI.workspace, "Sort", 28, padding, 85, 11, colors.muted)
+    local function SortButton(label, sort, width, left)
+        return Button(UI.workspace, label, width, 30, left, 76, function()
+            addon.state.sort = sort
+            UI.recipeScrollOffset = 0
+            UI.RefreshList()
+        end, "row", 12)
+    end
+    UI.skillSort = SortButton("Skill-ups", "skill", 74, 44)
+    UI.priceSort = SortButton("Sale value", "auction", 80, 122)
+    UI.marginSort = SortButton("Margin", "margin", 62, 206)
+    Hint(UI.marginSort, "Margin per craft", "Sale value of one craft's minimum output, less the AH cut and the cost of missing reagents. Assumes a 5% cut, or 15% at a Blackwater auctioneer. Materials in your bags add no purchase cost.")
+    Hint(UI.skillSort, "Estimated skill-ups", "Shows the estimated skill-ups from the batch you can make. Recipes that need materials are ranked by their potential gain from one craft. Estimates use 1 for orange, 0.5 for yellow and 0.2 for green, capped by your trained skill limit and the recipe's gray threshold when known.")
+    Hint(UI.priceSort, "Auction sale value", "Shows the gross auction value of one craft's minimum output. For recipes you can make, also shows the value of the whole batch. Rows rank by batch value when available and by one craft otherwise.")
+    BuildSkillSlider()
     UI.list = Panel(UI.workspace, recipeListWidth, 490, padding, recipeListTop, colors.inset)
+    UI.rankHeading = Text(UI.list, "", 210, padding + recipeRight - 210, padding, 11, colors.white)
+    UI.rankHeading:SetJustifyH("RIGHT")
     UI.list:EnableMouseWheel(true)
-    UI.list:SetScript("OnMouseWheel", function(_, delta)
-        UI.recipeScrollOffset = (UI.recipeScrollOffset or 0) - delta * 2 * recipeRowStride
-        UI.LayoutWindow()
-    end)
+    UI.list:SetScript("OnMouseWheel", ScrollRecipesWithWheel)
     UI.recipeViewport = CreateFrame("Frame", nil, UI.list)
-    UI.recipeViewport:SetPoint("TOPLEFT", UI.list, "TOPLEFT", 0, -padding)
     -- Clip vertically while leaving room for the selected tab to meet the detail panel.
     UI.recipeViewport:SetWidth(recipeListWidth + padding + 6)
     UI.recipeViewport:SetClipsChildren(true)
     UI.recipeListContent = CreateFrame("Frame", nil, UI.recipeViewport)
     UI.recipeListContent:SetAllPoints(UI.recipeViewport)
+    BuildRecipeScrollBar()
     UI.recipeButtons = {}
+    UI.recipeMeasures, UI.skillIconWidths = {}, {}
+    for _, size in ipairs({11, 12}) do
+        local measure = Text(UI.list, "", 1, 0, 0, size)
+        measure:SetWordWrap(false)
+        measure:Hide()
+        UI.recipeMeasures[size] = measure
+    end
+    UI.nameMeasure = Text(UI.list, "", 1, 0, 0, 12)
+    UI.nameMeasure:SetWordWrap(true)
+    UI.nameMeasure:Hide()
+    local atlasMeasure = UI.list:CreateTexture(nil, "ARTWORK")
+    atlasMeasure:Hide()
+    for _, atlas in pairs(skillAtlases) do
+        atlasMeasure:SetAtlas(atlas, true)
+        UI.skillIconWidths[atlas] = atlasMeasure:GetWidth()
+    end
     UI.recipeHeadings = {}
     for _, section in ipairs({"Pinned", "Recipes", "Camping"}) do
         UI.recipeHeadings[section] = Text(UI.recipeListContent, section, recipeListWidth - padding * 2, padding, padding, 13, colors.accent)
@@ -357,7 +653,7 @@ function UI.Build()
     UI.craftWheel = CreateCraftWheel(UI.list)
     UI.listEmpty = Text(UI.list, "Open a profession to load recipes.", recipeListWidth - 32, 16, 16, 13, colors.muted)
     UI.listCount = Text(UI.workspace, "", recipeListWidth, 14, 620, 10, colors.muted)
-    UI.detail = Panel(UI.workspace, detailWidth, 366, recipeListWidth + padding * 2, padding, colors.selected, selectedPanelBackdrop)
+    UI.detail = Panel(UI.workspace, detailWidth, 366, recipeListWidth + padding * 2, padding, colors.recipeDetail, selectedPanelBackdrop)
     UI.outputIcon = UI.detail:CreateTexture(nil, "ARTWORK")
     UI.outputIcon:SetSize(38, 38)
     UI.outputIcon:SetPoint("TOPLEFT", 12, -12)
@@ -367,16 +663,33 @@ function UI.Build()
     UI.recipeCategory:SetWordWrap(false)
     UI.market = Text(UI.detail, "", detailWidth - auctionColumn - padding, auctionColumn, 14, 11, colors.muted)
     UI.market:SetJustifyH("RIGHT")
-    UI.pinRecipe = Button(UI.detail, "Pin", pinButtonWidth, 20, detailWidth - padding - pinButtonWidth, 40, function()
+    UI.pinRecipe = Button(UI.detail, "Pin recipe", 112, pinButtonHeight, padding, pinButtonTop, function()
         local recipe = UI.selectedRecipe
         if not recipe then return end
         local pinnedRecipes = ProfessionKitDB.pinnedRecipes
         if pinnedRecipes[recipe.id] then pinnedRecipes[recipe.id] = nil else pinnedRecipes[recipe.id] = true end
         UI.RefreshList(true)
+    end, "row")
+    Hint(UI.pinRecipe, "Pinned recipes", "Keep favorite recipes at the top of this profession’s recipe list.")
+    UI.materialHeadings = {
+        Text(UI.detail, "Materials (owned / needed)", vendorColumn - padding * 2, padding, materialsHeadingTop, 11, colors.muted),
+        Text(UI.detail, "From Vendor", 76, vendorColumn, materialsHeadingTop, 11, colors.muted),
+        Text(UI.detail, "AH / each", 80, auctionColumn, materialsHeadingTop, 11, colors.muted),
+    }
+    UI.sourceHeading = Text(UI.detail, "Where to learn", detailWidth - 2 * padding, padding, materialsHeadingTop, 14, colors.accent)
+    UI.sourceScroll = CreateFrame("ScrollFrame", nil, UI.detail, "UIPanelScrollFrameTemplate")
+    UI.sourceScroll:SetPoint("TOPLEFT", UI.detail, "TOPLEFT", padding, -materialsTop)
+    UI.sourceScroll:SetWidth(detailWidth - 4 * padding)
+    UI.sourceContent = CreateFrame("Frame", nil, UI.sourceScroll)
+    UI.sourceContent:SetWidth(UI.sourceScroll:GetWidth())
+    UI.sourceScroll:SetScrollChild(UI.sourceContent)
+    UI.sourceRows = {}
+    UI.sourceMap = Button(UI.detail, "Find on map", 150, 28, padding, materialsTop, function()
+        if UI.selectedRecipe and not UI.selectedRecipe.learned and UI.mapQuery and SlashCmdList.MAPSEEK then
+            SlashCmdList.MAPSEEK(UI.mapQuery)
+            if WorldMapFrame and WorldMapFrame:IsShown() then UI.frame:Hide() end
+        end
     end)
-    Text(UI.detail, "Materials · owned / needed", vendorColumn - padding * 2, padding, 62, 11, colors.muted)
-    Text(UI.detail, "Vendor buy", 76, vendorColumn, 62, 11, colors.muted)
-    Text(UI.detail, "Auction", 80, auctionColumn, 62, 11, colors.muted)
     UI.materialScroll = CreateFrame("ScrollFrame", nil, UI.detail, "UIPanelScrollFrameTemplate")
     UI.materialScroll:SetSize(detailWidth - padding * 2, materialRowHeight)
     UI.materialScroll:SetPoint("TOPLEFT", 12, -materialsTop)
@@ -394,13 +707,20 @@ function UI.Build()
     arrow:SetTexCoord(4 / 32, 27 / 32, 4 / 32, 27 / 32)
     arrow:SetRotation(math.pi)
     UI.requirements = Text(UI.detail, "", detailWidth - padding * 2, padding, 248, 13, colors.error)
-    UI.outputHeading = Text(UI.detail, "Output · per craft", vendorColumn - padding * 2, padding, 152, 11, colors.muted)
-    UI.vendorHeading = Text(UI.detail, "Vendor sell", 76, vendorColumn, 152, 11, colors.muted)
-    UI.auctionHeading = Text(UI.detail, "Auction", 80, auctionColumn, 152, 11, colors.muted)
+    UI.requirements:SetJustifyH("CENTER")
+    UI.outputHeading = Text(UI.detail, "Output per craft", vendorColumn - padding * 2, padding, 152, 11, colors.muted)
+    UI.vendorHeading = Text(UI.detail, "Vendor", 76, vendorColumn, 152, 11, colors.muted)
+    UI.auctionHeading = Text(UI.detail, "AH", 80, auctionColumn, 152, 11, colors.muted)
     UI.outputRow = UI.MakeItemRow(UI.detail, 12, 168)
+    UI.batchTotals = CreateFrame("Frame", nil, UI.detail)
+    UI.batchTotals:SetWidth(detailWidth - 2 * padding)
+    UI.batchTotals.label = Text(UI.batchTotals, "Total", vendorColumn - padding - 6, 0, 0, 11, colors.text)
+    UI.batchTotals.label:SetJustifyH("RIGHT")
+    UI.batchTotals.vendor = Text(UI.batchTotals, "", auctionColumn - vendorColumn - 4, vendorColumn - padding, 0, 11)
+    UI.batchTotals.auction = Text(UI.batchTotals, "", detailWidth - auctionColumn - padding, auctionColumn - padding, 0, 11)
     UI.targetPanel = Panel(UI.detail, detailWidth - padding * 2, 74, padding, 168)
     UI.targetSlot = Button(UI.targetPanel, "", 46, 46, 8, 8, function(_, mouseButton)
-        if addon.state.crafting or InCombatLockdown() then return end
+        if InCombatLockdown() then return end
         if mouseButton == "RightButton" then addon.Targets.Clear()
         elseif C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem() then addon.Targets.Drop(UI.selectedRecipe)
         else OpenAllBags() end
@@ -421,15 +741,36 @@ function UI.Build()
     UI.enchantEffect = Text(UI.detail, "", detailWidth - padding * 2, padding, 250, 12, colors.text)
     UI.targetPanel:Hide()
     UI.enchantEffect:Hide()
-    UI.createAll = Button(UI.detail, "Create all", 120, controlHeight, padding, 248, function() addon.Craft(true) end)
-    UI.create = Button(UI.detail, "Create", 82, controlHeight, 144, 248, function() addon.Craft(false) end)
-    UI.minus = Button(UI.detail, "−", controlHeight, controlHeight, 238, 248, function() UI.SetQuantity((tonumber(UI.quantity:GetText()) or 1) - 1) end, "quantity")
-    UI.quantity = Edit(UI.detail, 52, controlHeight, 290, 248, 6)
+    local function CreateClicked(button)
+        local pressedRecipe = button.pressedRecipe
+        local pressedProfession = button.pressedProfession
+        button.pressedRecipe, button.pressedProfession = nil, nil
+        if pressedProfession and (pressedProfession ~= addon.state.professionID or pressedRecipe ~= addon.state.selected) then return end
+        addon.Craft(button == UI.createAll)
+    end
+    UI.createAll = CraftButton(132, "Create all", CreateClicked)
+    UI.create = CraftButton(88, "Create", CreateClicked)
+    for _, button in ipairs({UI.create, UI.createAll}) do
+        button:SetScript("OnMouseDown", function(self, mouseButton)
+            if mouseButton == "LeftButton" and self:IsEnabled() then
+                self.pressedRecipe, self.pressedProfession = addon.state.selected, addon.state.professionID
+                addon.PrepareSelectedProfession()
+            end
+        end)
+    end
+    UI.minus = QuantityButton(-1)
+    UI.minus:SetPoint("LEFT", UI.create, "RIGHT", padding, 0)
+    UI.quantity = Edit(UI.detail, controlHeight, controlHeight, 0, 0, 2)
+    UI.quantity.background:ClearAllPoints()
+    UI.quantity.background:SetPoint("LEFT", UI.minus, "RIGHT", padding, 0)
+    UI.quantity:SetFont(STANDARD_TEXT_FONT, 11, "")
+    UI.quantity:SetJustifyH("CENTER")
     UI.quantity:SetNumeric(true)
     UI.quantity:SetMaxLetters(5)
     UI.quantity:SetText("1")
     UI.quantity:SetScript("OnTextChanged", function() addon.state.craftFailure = nil; UI.RefreshCraftButtons() end)
-    UI.plus = Button(UI.detail, "+", controlHeight, controlHeight, 354, 248, function() UI.SetQuantity((tonumber(UI.quantity:GetText()) or 1) + 1) end, "quantity")
+    UI.plus = QuantityButton(1)
+    UI.plus:SetPoint("LEFT", UI.quantity.background, "RIGHT", padding, 0)
     UI.recipeStatus = Text(UI.detail, "", detailWidth - padding * 2, padding, 286, 11, colors.muted)
     UI.craftingPanel = Panel(UI.workspace, detailWidth, craftingPanelHeight, 0, 0)
     UI.craftingPanel:SetBackdropBorderColor(unpack(colors.accent))
@@ -567,39 +908,67 @@ end
 function UI.LayoutWindow()
     local navigationBottom = professionListTop + (UI.professionCount or 0) * professionRowStride
     local craftingHeight = addon.state.craftRequest and craftingPanelHeight + padding or 0
-    local minimumHeight = workspaceTop + padding + math.max(210, UI.detailContentHeight + padding * 2 + craftingHeight, navigationBottom)
+    local minimumHeight = workspaceTop + padding + math.max(recipeListTop + 86, UI.detailContentHeight + padding * 2 + craftingHeight, navigationBottom)
     local maximumHeight = math.max(minimumHeight, MaximumWindowHeight())
     if UI.minimumWindowHeight ~= minimumHeight or UI.maximumWindowHeight ~= maximumHeight then
         UI.minimumWindowHeight, UI.maximumWindowHeight = minimumHeight, maximumHeight
         UI.frame:SetResizeBounds(windowWidth, minimumHeight, windowWidth, maximumHeight)
     end
     local contentHeight = UI.recipeContentHeight
-    local automaticListHeight = math.min(contentHeight, padding * 2 + defaultMaximumVisibleRecipes * recipeRowStride - recipeRowGap + UI.recipeHeadingSpace)
+    local lastAutomaticRow = UI.recipeLayouts and UI.recipeLayouts[defaultMaximumVisibleRecipes]
+    local automaticListHeight = lastAutomaticRow and UI.recipeTops[defaultMaximumVisibleRecipes] + lastAutomaticRow.height + recipeListTopInset + padding or contentHeight
     local automaticHeight = workspaceTop + padding + recipeListTop + automaticListHeight + padding
     local windowHeight = math.max(minimumHeight, math.min(PreferredWindowHeight() or automaticHeight, maximumHeight))
     local workspaceHeight = windowHeight - workspaceTop - padding
     local availableListHeight = workspaceHeight - recipeListTop - padding
-    local canScroll = contentHeight > availableListHeight
+    local canScroll = contentHeight - availableListHeight > 0.5
     local listHeight = canScroll and availableListHeight - 14 - padding or contentHeight
+    local viewportHeight = listHeight - recipeListTopInset - padding
     UI.list:SetHeight(listHeight)
-    UI.recipeViewport:SetHeight(listHeight - padding * 2)
+    UI.recipeViewport:SetHeight(viewportHeight)
     Place(UI.listCount, UI.workspace, padding, recipeListTop + listHeight + padding)
     UI.listCount:SetShown(canScroll)
     local maximumDetailHeight = workspaceHeight - padding * 2 - craftingHeight
-    UI.RenderRecipeRows(maximumDetailHeight)
+    UI.RenderRecipeRows(maximumDetailHeight, viewportHeight, contentHeight - listHeight)
     UI.detail:SetHeight(math.max(UI.detailContentHeight, UI.selectedRecipeBottom or 0))
     UI.workspace:SetHeight(workspaceHeight)
     UI.navigation:SetHeight(workspaceHeight)
-    if not UI.resizeStartHeight then UI.frame:SetHeight(windowHeight) end
-    UI.frame:SetScale(math.min(1, (UIParent:GetWidth() - 40) / windowWidth, (UIParent:GetHeight() - 60) / windowHeight))
+    if not UI.resizeStartHeight and math.abs(UI.frame:GetHeight() - windowHeight) > 0.001 then UI.frame:SetHeight(windowHeight) end
+    local scale = math.min(1, (UIParent:GetWidth() - 40) / windowWidth, (UIParent:GetHeight() - 60) / windowHeight)
+    if math.abs(UI.frame:GetScale() - scale) > 0.000001 then UI.frame:SetScale(scale) end
     UI.RefreshCraftPanel()
 end
 
+local function PlaceOutput(headingTop)
+    Place(UI.outputHeading, UI.detail, padding, headingTop)
+    Place(UI.vendorHeading, UI.detail, vendorColumn, headingTop)
+    Place(UI.auctionHeading, UI.detail, auctionColumn, headingTop)
+    Place(UI.outputRow, UI.detail, padding, headingTop + 14 + padding)
+    local nextTop = headingTop + 14 + padding + materialRowHeight + padding
+    if UI.batchTotals:IsShown() then
+        Place(UI.batchTotals, UI.detail, padding, nextTop)
+        nextTop = nextTop + UI.batchTotals:GetHeight() + 22
+    end
+    return nextTop
+end
+
 function UI.Layout(recipe, statusPadding)
+    UI.market:SetShown(recipe ~= nil and recipe.auction ~= nil and recipe.age ~= nil)
+    if recipe and not recipe.learned then
+        local sourceHeight = UI.sourceContent:GetHeight()
+        local visibleHeight = math.min(sourceHeight, 186)
+        UI.sourceScroll:SetHeight(visibleHeight)
+        UI.sourceScroll.ScrollBar:SetShown(sourceHeight > visibleHeight)
+        local mapTop = materialsTop + visibleHeight + padding
+        Place(UI.sourceMap, UI.detail, padding, mapTop)
+        UI.detailContentHeight = mapTop + (UI.sourceMap:IsShown() and UI.sourceMap:GetHeight() + padding or 0)
+        if UI.outputRow:IsShown() then UI.detailContentHeight = PlaceOutput(UI.detailContentHeight) end
+        UI.LayoutWindow()
+        return
+    end
     local reagentCount = recipe and #recipe.reagents or 0
-    local materialGap = materialRowStride - materialRowHeight
-    local contentHeight = math.max(materialRowHeight, reagentCount * materialRowStride - materialGap)
-    local materialsHeight = math.min(contentHeight, materialRowStride * 4 - materialGap)
+    local contentHeight = math.max(materialRowHeight, reagentCount * materialRowStride - listRowGap)
+    local materialsHeight = math.min(contentHeight, materialRowStride * 4 - listRowGap)
     local materialWidth = detailWidth - padding * 2 - (contentHeight > materialsHeight and padding * 2 or 0)
     UI.materialScroll:SetWidth(materialWidth)
     UI.materialContent:SetWidth(materialWidth)
@@ -614,14 +983,8 @@ function UI.Layout(recipe, statusPadding)
     local arrowTop = materialsTop + materialsHeight + padding
     Place(UI.conversionArrow, UI.detail, (detailWidth - UI.conversionArrow:GetWidth()) / 2, arrowTop)
     local outputHeadingTop = arrowTop + UI.conversionArrow:GetHeight() + padding
-    Place(UI.outputHeading, UI.detail, padding, outputHeadingTop)
-    Place(UI.vendorHeading, UI.detail, vendorColumn, outputHeadingTop)
-    Place(UI.auctionHeading, UI.detail, auctionColumn, outputHeadingTop)
-    Place(UI.outputRow, UI.detail, padding, outputHeadingTop + 14 + padding)
+    local controlsTop = PlaceOutput(outputHeadingTop)
     Place(UI.targetPanel, UI.detail, padding, outputHeadingTop + 14 + padding)
-    local hasAge = recipe and recipe.auction and recipe.age ~= nil
-    UI.market:SetShown(not not hasAge)
-    local controlsTop = outputHeadingTop + 14 + padding + materialRowHeight + padding
     if recipe and recipe.isEnchant then
         local effectTop = outputHeadingTop + 14 + padding + UI.targetPanel:GetHeight() + padding
         Place(UI.enchantEffect, UI.detail, padding, effectTop)
@@ -629,19 +992,15 @@ function UI.Layout(recipe, statusPadding)
         UI.enchantEffect:SetHeight(effectHeight)
         controlsTop = effectTop + effectHeight + padding
     end
-    Place(UI.createAll, UI.detail, padding, controlsTop)
-    Place(UI.create, UI.detail, recipe and not recipe.canCreateMultiple and padding or 144, controlsTop)
-    Place(UI.minus, UI.detail, 238, controlsTop)
-    Place(UI.quantity.background, UI.detail, 290, controlsTop)
-    Place(UI.plus, UI.detail, 354, controlsTop)
     Place(UI.requirements, UI.detail, padding, controlsTop + padding)
-    local statusTop = controlsTop + controlHeight + statusPadding
-    Place(UI.recipeStatus, UI.detail, padding, statusTop)
-    local detailHeight = statusTop
-    if UI.recipeStatus:GetText() ~= "" then
-        detailHeight = detailHeight + math.max(14, UI.recipeStatus:GetStringHeight()) + statusPadding
+    local spaceBelowControls = 8
+    if UI.recipeStatus:IsShown() then
+        spaceBelowControls = statusPadding * 2 + math.max(14, UI.recipeStatus:GetStringHeight())
     end
-    UI.detailContentHeight = detailHeight
+    Place(UI.createAll, UI.detail, padding, controlsTop)
+    Place(UI.create, UI.detail, recipe and not recipe.canCreateMultiple and padding or UI.createAll:GetWidth() + 2 * padding, controlsTop)
+    Place(UI.recipeStatus, UI.detail, padding, controlsTop + controlHeight + statusPadding)
+    UI.detailContentHeight = controlsTop + controlHeight + spaceBelowControls
     UI.LayoutWindow()
 end
 
@@ -701,92 +1060,252 @@ function UI.RefreshCraftPanel()
     UI.craftStatus:SetWidth(detailWidth - statusLeft - padding)
 end
 
+function UI.MissingRequirements(requirements)
+    local missing = {}
+    for _, requirement in ipairs(requirements) do
+        if not requirement.met then missing[#missing + 1] = requirement.name end
+    end
+    return table.concat(missing, ", ")
+end
+
 function UI.RefreshCraftButtons()
     if not UI.create then return end
     local recipe = UI.selectedRecipe
     local current = addon.Client.OpenInfo()
+    UI.liveCraftSource = current ~= nil and current.professionID == addon.state.professionID
+    local canPrepare = not addon.state.craftRequest and (addon.state.browsingProfession or addon.state.requestedID or addon.state.openFailure)
+    UI.loadRecipes:SetShown(not not (canPrepare and not addon.state.requestedID and #addon.state.recipes == 0))
+    UI.loadRecipes:Available(not InCombatLockdown())
+    -- The buttons preview the browsed recipe. Craft rechecks the live source before dispatch.
+    local previewProfessionID = canPrepare and addon.state.professionID or current and current.professionID
     local count = recipe and not recipe.canCreateMultiple and 1 or tonumber(UI.quantity:GetText()) or 0
-    local valid, reason = Model.CraftAllowed(recipe, count, current and current.professionID, addon.state.professionID, InCombatLockdown())
+    local valid, reason = Model.CraftAllowed(recipe, count, previewProfessionID, addon.state.professionID, InCombatLockdown())
     if valid then valid, reason = addon.Targets.Validate(recipe) end
     UI.create:Available(valid and not addon.state.crafting)
     UI.create.label:SetText(recipe and recipe.isEnchant and "Enchant" or "Create")
     local batchCount = Model.MaximumCraftCount(recipe)
-    local allValid = recipe and recipe.canCreateMultiple and Model.CraftAllowed(recipe, batchCount, current and current.professionID, addon.state.professionID, InCombatLockdown())
+    local allValid = recipe and recipe.canCreateMultiple and Model.CraftAllowed(recipe, batchCount, previewProfessionID, addon.state.professionID, InCombatLockdown())
     UI.createAll:Available(allValid and not addon.state.crafting)
     UI.createAll.label:SetText("Create all [" .. batchCount .. "]")
-    local missing = {}
-    for _, requirement in ipairs(recipe and recipe.requirements or {}) do
-        if not requirement.met then missing[#missing + 1] = requirement.name end
+    local missing = UI.MissingRequirements(recipe and recipe.requirements or {})
+    UI.missingRequirements = missing
+    local controlsVisible = #missing == 0 and recipe ~= nil and recipe.learned and not recipe.unsupported
+    local planned = controlsVisible and recipe.canCreateMultiple and count or 1
+    local validPlan = planned >= 1 and planned == math.floor(planned)
+    if recipe and recipe.learned then
+        for index, reagent in ipairs(recipe.reagents) do
+            local row = UI.materialRows[index]
+            local needed = validPlan and planned * reagent.required or nil
+            local shortage = needed and math.max(0, needed - reagent.owned) or 0
+            row.name:SetText(reagent.owned .. "/" .. (needed or "?") .. "  " .. reagent.name)
+            row.name:SetTextColor(unpack(shortage > 0 and colors.materialsMissing or colors.text))
+            row.buyCount:SetText(shortage > 0 and ("Buy " .. shortage) or "")
+            CenterText(row.auction, row, auctionColumn - padding, shortage > 0 and 6 or 0)
+        end
     end
-    local controlsVisible = #missing == 0 and recipe ~= nil and not recipe.unsupported
     UI.create:SetShown(controlsVisible)
     for _, control in ipairs({UI.createAll, UI.minus, UI.quantity.background, UI.plus}) do control:SetShown(controlsVisible and recipe.canCreateMultiple) end
     UI.requirements:SetShown(#missing > 0)
-    UI.requirements:SetText(#missing > 0 and ("Requires: " .. table.concat(missing, ", ")) or "")
+    UI.requirements:SetText(#missing > 0 and ("Requires: " .. missing) or "")
     if reason and reason:match("^Requires:") then reason = nil end
     local request, failure = addon.state.craftRequest, addon.state.craftFailure
     local failureMessage = failure and recipe and failure.recipeID == recipe.id and failure.message
     local showFailure = failureMessage and #missing == 0
-    local status = failureMessage or reason or ""
-    if not request and status == "" and recipe and recipe.castSeconds and batchCount > 0 then
-        status = (recipe.canCreateMultiple and "Create all: est. " or "Est. ") .. Model.Duration(recipe.castSeconds * batchCount) .. " total"
-        if recipe.charges then status = status .. " · " .. recipe.charges .. " charges available" end
+    local status = failureMessage or addon.state.openFailure or reason or ""
+    if request and addon.state.browsingProfession then
+        status = ""
+    elseif addon.state.requestedID then
+        status = "Loading profession…"
+    end
+    local showCharges = not request and status == "" and recipe and recipe.charges and batchCount > 0
+    if showCharges then
+        status = recipe.charges .. (recipe.charges == 1 and " charge available" or " charges available")
     end
     UI.recipeStatus:SetFont(STANDARD_TEXT_FONT, failureMessage and 14 or 11, failureMessage and "OUTLINE" or "")
     UI.recipeStatus:SetTextColor(unpack(failureMessage and colors.error or colors.muted))
-    UI.recipeStatus:SetJustifyH(showFailure and "CENTER" or "LEFT")
+    UI.recipeStatus:SetJustifyH((showFailure or showCharges) and "CENTER" or "LEFT")
     UI.recipeStatus:SetText(#missing == 0 and status or "")
-    UI.targetSlot:Available(not addon.state.crafting and not InCombatLockdown())
-    UI.equipped:Available(not addon.state.crafting and not InCombatLockdown())
+    UI.recipeStatus:SetShown((not recipe or recipe.learned) and #missing == 0 and status ~= "")
+    UI.targetSlot:Available(not InCombatLockdown())
+    UI.equipped:Available(not InCombatLockdown())
     UI.Layout(recipe, showFailure and craftFailurePadding or padding)
 end
 
-function UI.RefreshList(revealSelection)
+local function OutputSalePrices(recipe)
+    return Model.Money(recipe.vendorTotal), recipe.bound and "Soulbound" or Model.Money(recipe.auctionTotal, "?")
+end
+
+local rankHeadings = {auction = "AH sale value", margin = "Margin / craft"}
+
+local function LedgerRowLayout(recipe, sort, measureWidth)
+    local layout = {count = "", requirement = ""}
+    if recipe.learned then
+        layout.noSkillUp = recipe.canSkillUp == false or recipe.skillRoom == 0 or recipe.difficulty == 3
+        if recipe.canSkillUp and not layout.noSkillUp then layout.atlas = skillAtlases[recipe.difficulty] end
+        layout.count = "[" .. recipe.available .. "]"
+    elseif recipe.requiredSkill then
+        layout.requirement = "Requires skill " .. recipe.requiredSkill
+    end
+    if recipe.available == 0 and sort == "skill" then
+        layout.value = ""
+    elseif sort == "skill" then
+        local estimate = recipe.rankValue and math.floor(recipe.rankValue)
+        layout.value = "Est " .. (estimate or "?") .. (estimate == 1 and " skill-up" or " skill-ups")
+    elseif not recipe.outputID or recipe.isEnchant or recipe.bound then
+        layout.value = "—"
+    elseif sort == "auction" then
+        layout.value = Model.Money(recipe.auctionTotal, "?") .. " / craft"
+        if recipe.available > 0 then layout.batchSaleValue = Model.Money(recipe.batchPrice, "?") .. " craftable" end
+    else
+        layout.value = Model.Money(recipe.rankValue, "?")
+    end
+    local skillIconWidth = UI.skillIconWidths[layout.atlas] or (layout.noSkillUp and UI.skillIconWidths[skillAtlases[2]])
+    layout.countLeft = recipeTextLeft + (skillIconWidth and skillIconWidth + 1 or 0)
+    layout.countWidth = measureWidth(layout.count, 12)
+    layout.nameLeft = layout.countLeft + layout.countWidth + (recipe.learned and 2 or 0)
+    layout.valueWidth = math.max(measureWidth(layout.value, 11), measureWidth(layout.batchSaleValue or "", 11))
+    local valueHeight = layout.batchSaleValue and recipeLineHeight + recipeLineStride or recipeLineHeight
+    layout.nameWidth = math.max(1, recipeRight - layout.valueWidth - 8 - layout.nameLeft)
+    layout.nameHeight = recipeLineHeight
+    if measureWidth(recipe.name, 12) > layout.nameWidth then
+        UI.nameMeasure:SetWidth(layout.nameWidth)
+        UI.nameMeasure:SetText(recipe.name)
+        layout.nameHeight = math.max(recipeLineHeight, math.ceil(UI.nameMeasure:GetStringHeight()) + 2)
+    end
+    layout.titleHeight = math.max(recipeIconSize, layout.nameHeight, valueHeight)
+    layout.height = ledgerVerticalPadding * 2 + layout.titleHeight + (layout.requirement ~= "" and recipeLineStride or 0)
+    return layout
+end
+
+function UI.RefreshList(revealSelection, refreshCatalog)
     if not UI.frame then return end
     local state = addon.state
-    UI.rows = Model.Select(state.recipes, state.query, state.sort, state.multiplyByQuantity, ProfessionKitDB.pinnedRecipes)
-    local showHeadings = #UI.rows > 0 and (UI.rows[1].section ~= "Recipes" or UI.rows[#UI.rows].section ~= "Recipes")
+    UI.showUnlearned:SetChecked(state.showUnlearned == true)
+    local maximumSkill = state.showUnlearned and UI.skillSlider.stops and UI.skillSlider.stops[UI.skillSlider:GetValue()]
+    for index, label in ipairs(UI.skillSlider.labels) do
+        label:SetTextColor(unpack(index == UI.skillSlider:GetValue() and colors.accent or colors.muted))
+    end
+    -- Keep the native book for the next filter change. Only look up catalog rows and
+    -- unlearned output prices within the current skill limit.
+    if refreshCatalog or UI.catalogBase ~= state.recipes then
+        UI.catalogBase = state.recipes
+        UI.catalogRecipes = state.recipes
+        if #state.recipes > 0 or (state.professionID and not state.loading and not state.openFailure) then
+            UI.catalogRecipes = addon.RecipeSources.WithCatalog(state.recipes, state.professionID, maximumSkill or nil)
+        end
+    end
+    UI.rows = Model.Select(UI.catalogRecipes, state.query, state.sort, ProfessionKitDB.pinnedRecipes,
+        state.showUnlearned, maximumSkill, addon.recipeCatalog[state.professionID])
+    local splitSections = {}
+    if not state.showUnlearned then
+        for index = 2, #UI.rows do
+            local previous, current = UI.rows[index - 1], UI.rows[index]
+            if current.section == previous.section and previous.available > 0 and current.available == 0 then
+                splitSections[current.section] = true
+            end
+        end
+    end
     local rowTop, previousSection = 0, nil
     local selectedIndex
-    UI.recipeTops, UI.headingTops, UI.recipeHeadingSpace = {}, {}, 0
+    UI.recipeTops, UI.headingTops, UI.recipeLayouts = {}, {}, {}
+    local measuredWidths = {}
+    for size in pairs(UI.recipeMeasures) do measuredWidths[size] = {} end
+    local function MeasureWidth(value, size)
+        if value == "" then return 0 end
+        local widths = measuredWidths[size]
+        if not widths[value] then
+            local measure = UI.recipeMeasures[size]
+            measure:SetText(value)
+            widths[value] = math.ceil(measure:GetUnboundedStringWidth()) + 2
+        end
+        return widths[value]
+    end
+    local heading = #UI.rows > 0 and rankHeadings[state.sort]
     for index, recipe in ipairs(UI.rows) do
-        if showHeadings and recipe.section ~= previousSection then
+        local layout = LedgerRowLayout(recipe, state.sort, MeasureWidth)
+        local groupTop = rowTop
+        if recipe.section ~= previousSection and (recipe.section ~= "Recipes" or previousSection) then
             local gap = previousSection and recipeSectionGap or 0
             UI.headingTops[recipe.section] = rowTop + gap
             rowTop = rowTop + gap + recipeSectionHeight
-            UI.recipeHeadingSpace = UI.recipeHeadingSpace + gap + recipeSectionHeight
+            groupTop = groupTop + gap
+        end
+        if splitSections[recipe.section] then
+            local previous = UI.rows[index - 1]
+            if not previous or previous.section ~= recipe.section or (previous.available > 0) ~= (recipe.available > 0) then
+                local label = recipe.available > 0 and "Can make" or "Needs materials"
+                local key = recipe.section .. "/" .. label
+                if not UI.recipeHeadings[key] then
+                    UI.recipeHeadings[key] = Text(UI.recipeListContent, label, recipeTileWidth, 0, 0, 10, colors.muted)
+                end
+                -- Put the section break above the heading so it sits near its first recipe.
+                UI.headingTops[key] = rowTop + (recipe.available == 0 and recipeSectionGap or 0)
+                rowTop = rowTop + recipeSectionHeight
+            end
         end
         previousSection = recipe.section
         UI.recipeTops[index] = rowTop
-        rowTop = rowTop + recipeRowStride
+        layout.revealTop = groupTop
+        UI.recipeLayouts[index] = layout
+        rowTop = rowTop + layout.height + listRowGap
         if recipe.id == state.selected then selectedIndex = index end
     end
-    UI.recipeContentHeight = #UI.rows > 0 and rowTop - recipeRowGap + padding * 2 or 74
-    UI.revealRecipeIndex = revealSelection and selectedIndex or nil
+    UI.rankHeading:SetText(heading or "")
+    UI.rankHeading:SetShown(heading and true or false)
+    recipeListTopInset = padding + (heading and 20 or 0)
+    Place(UI.recipeViewport, UI.list, 0, recipeListTopInset)
+    Anchor(UI.recipeScrollBar, "TOPRIGHT", UI.list, "TOPRIGHT", 0, -recipeListTopInset)
+    UI.recipeContentHeight = #UI.rows > 0 and rowTop - listRowGap + recipeListTopInset + padding or 74
+    UI.revealRecipeIndex = revealSelection and #UI.rows > 0 and (selectedIndex or 1) or nil
     UI.recipeRowsDirty = true
     UI.skillSort:Active(state.sort == "skill")
     UI.priceSort:Active(state.sort == "auction")
-    UI.multiplyByQuantity:SetChecked(state.multiplyByQuantity)
+    UI.marginSort:Active(state.sort == "margin")
     local selected = UI.rows[selectedIndex or 1]
     state.selected = selected and selected.id or nil
     UI.listEmpty:SetShown(#UI.rows == 0)
-    UI.listEmpty:SetText(state.loading and "Loading recipes…" or (#state.recipes == 0 and "No crafting recipes here. Gathering journals are available in the original window." or "No recipes match. Try clearing the search."))
+    if state.openFailure and #state.recipes == 0 then
+        UI.listEmpty:SetText(state.openFailure)
+    elseif state.browsingProfession and #state.recipes == 0 then
+        UI.listEmpty:SetText(state.craftRequest and "Recipes unavailable until this batch ends." or "No saved recipes.")
+    elseif maximumSkill and not state.loading and #UI.rows == 0 and #state.recipes > 0 then
+        UI.listEmpty:SetText("No matches up to skill " .. maximumSkill .. ". Raise Max skill or choose All.")
+    elseif not state.loading and #UI.rows == 0 and state.query == "" and not state.showUnlearned and addon.recipeCatalog[state.professionID] then
+        UI.listEmpty:SetText("No learned recipes to show. Check Unlearned to browse recipes.")
+    else
+        UI.listEmpty:SetText(state.loading and "Loading recipes…" or (#state.recipes == 0 and "No crafting recipes here. Open Vanilla professions for gathering journals." or "No recipes match. Try clearing the search."))
+    end
     UI.Detail(selected)
 end
 
-function UI.RenderRecipeRows(maximumDetailHeight)
-    local height = UI.recipeViewport:GetHeight()
+function UI.RenderRecipeRows(maximumDetailHeight, height, maximumOffset)
     local offset = UI.recipeScrollOffset or 0
     if UI.revealRecipeIndex then
         local index = UI.revealRecipeIndex
         local top = UI.recipeTops[index]
-        local headingTop = UI.headingTops[UI.rows[index].section]
-        local revealTop = headingTop and headingTop + recipeSectionHeight == top and headingTop or top
-        offset = math.min(revealTop, math.max(offset, top + recipeRowHeight - height))
+        local layout = UI.recipeLayouts[index]
+        local bottomLimit = top + layout.height - height
+        local revealTop = math.min(top, math.max(layout.revealTop, bottomLimit))
+        offset = math.min(revealTop, math.max(offset, bottomLimit))
         UI.revealRecipeIndex = nil
     end
-    offset = math.max(0, math.min(offset, UI.recipeContentHeight - padding * 2 - height))
+    local contentHeight = UI.recipeContentHeight - recipeListTopInset - padding
+    offset = math.max(0, math.min(offset, maximumOffset))
     UI.recipeScrollOffset = offset
+    local bar = UI.recipeScrollBar
+    bar:SetShown(maximumOffset > 0)
+    if maximumOffset > 0 then
+        bar.updating = true
+        if bar.maximumOffset ~= maximumOffset or bar:GetHeight() ~= height then
+            bar.maximumOffset = maximumOffset
+            bar:SetHeight(height)
+            bar.track:SetSize(3, height)
+            bar:GetThumbTexture():SetSize(7, math.min(height - 8, math.max(18, height * height / contentHeight)))
+            bar:SetMinMaxValues(0, maximumOffset)
+        end
+        if bar:GetValue() ~= offset then bar:SetValue(offset) end
+        bar.updating = false
+    end
     if not UI.recipeRowsDirty and UI.renderedOffset == offset and UI.renderedHeight == height and UI.renderedDetailLimit == maximumDetailHeight then return end
     UI.recipeRowsDirty = false
     UI.renderedOffset, UI.renderedHeight, UI.renderedDetailLimit = offset, height, maximumDetailHeight
@@ -795,12 +1314,12 @@ function UI.RenderRecipeRows(maximumDetailHeight)
         local top = UI.headingTops[section]
         local visible = top and top < offset + height and top + recipeSectionHeight > offset
         heading:SetShown(visible and true or false)
-        if visible then Place(heading, UI.list, padding, padding + top - offset) end
+        if visible then Place(heading, UI.list, padding, recipeListTopInset + top - offset) end
     end
     local firstIndex, visibleCount = 1, 0
     for index, top in ipairs(UI.recipeTops) do
         if top >= offset + height then break end
-        if top + recipeRowHeight > offset then
+        if top + UI.recipeLayouts[index].height > offset then
             if visibleCount == 0 then firstIndex = index end
             visibleCount = visibleCount + 1
         end
@@ -820,89 +1339,162 @@ function UI.RenderRecipeRows(maximumDetailHeight)
         button:SetShown(recipe ~= nil)
         if recipe then
             local top = UI.recipeTops[rowIndex] - offset
-            Place(button, UI.list, padding, padding + top)
-            button:SetHitRectInsets(0, 0, math.max(0, -top), math.max(0, top + recipeRowHeight - height))
+            local layout = UI.recipeLayouts[rowIndex]
+            local recipeRowHeight = layout.height
+            button:SetHeight(recipeRowHeight)
+            button.connector:SetHeight(recipeRowHeight - 6)
+            Place(button, UI.list, padding, recipeListTopInset + top)
             local isSelected = recipe.id == addon.state.selected
-            local visibleBottom = recipeListTop + padding + math.min(top + recipeRowHeight, height)
+            button.selectionStripe:SetShown(isSelected)
+            if isSelected then button.selectionStripe:SetSize(3, recipeRowHeight - 8) end
+            local visibleBottom = recipeListTop + recipeListTopInset + math.min(top + recipeRowHeight, height)
             -- A low row beside an active batch still has its selection outline.
             local connectsToDetail = isSelected and visibleBottom <= maximumDetailHeight
-            button:SetWidth(recipeTileWidth + (connectsToDetail and padding * 2 or 0))
+            -- Extend the artwork to the detail panel, but end the clickable tile at the scrollbar gutter.
+            local connectorExtension = connectsToDetail and padding * 2 or 0
+            button:SetWidth(recipeTileWidth + connectorExtension)
+            button:SetHitRectInsets(0, connectorExtension, math.max(0, -top), math.max(0, top + recipeRowHeight - height))
             button.connector:SetShown(connectsToDetail)
             if connectsToDetail then UI.selectedRecipeBottom = visibleBottom end
             button.icon:SetTexture(recipe.icon or 134400)
-            local atlas = recipe.canSkillUp and skillAtlases[recipe.difficulty]
-            button.skillIcon:SetShown(not not atlas)
-            if atlas then button.skillIcon:SetAtlas(atlas, true) end
-            local contentLeft = recipeHorizontalPadding + button.icon:GetWidth() + 6
-            local textOffset = 10
-            button.skillIcon:ClearAllPoints()
-            button.skillIcon:SetPoint("LEFT", button, "LEFT", contentLeft, textOffset)
-            local countLeft = contentLeft + (atlas and button.skillIcon:GetWidth() + 4 or 0)
+            button.icon:SetDesaturated(not recipe.learned)
+            local titleOffset = recipeRowHeight / 2 - ledgerVerticalPadding - layout.titleHeight / 2
+            Anchor(button.icon, "LEFT", button, "LEFT", recipeIconLeft, titleOffset)
+            button.skillIcon:SetShown(not not layout.atlas)
+            if layout.atlas then button.skillIcon:SetAtlas(layout.atlas, true) end
+            Anchor(button.skillIcon, "LEFT", button, "LEFT", recipeTextLeft, titleOffset)
+            button.noSkillUp:SetShown(not not layout.noSkillUp)
+            CenterText(button.noSkillUp, button, recipeTextLeft, titleOffset)
             local difficulty = Model.Difficulty(recipe)
-            button.count:SetText("[" .. recipe.available .. "]")
+            button.count:SetText(layout.count)
             button.count:SetTextColor(unpack(recipe.available > 0 and colors.materialsAvailable or colors.materialsMissing))
-            -- Measure the full text, not the previously constrained rendered width.
-            -- Round up and leave a small allowance so brackets never become ellipses.
-            local countWidth = math.ceil(button.count:GetUnboundedStringWidth()) + 2
-            button.count:SetWidth(countWidth)
-            CenterText(button.count, button, countLeft, textOffset)
-            local nameLeft = countLeft + countWidth + 4
-            CenterText(button.name, button, nameLeft, textOffset)
-            button.name:SetWidth(recipeTileWidth - nameLeft - recipeHorizontalPadding)
+            button.count:SetWidth(layout.countWidth)
+            CenterText(button.count, button, layout.countLeft, titleOffset)
+            button.name:SetWidth(layout.nameWidth)
             button.name:SetText(recipe.name)
-            button.skillEstimate:SetText("est. " .. SkillEstimate(recipe) .. " skillups")
-            button.skillEstimate:SetWidth(math.ceil(button.skillEstimate:GetUnboundedStringWidth()) + 2)
-            CenterText(button.skillEstimate, button, recipeHorizontalPadding, -10)
-            local pricesLeft = recipeHorizontalPadding + button.skillEstimate:GetWidth() + padding
-            button.prices:SetText(Model.Money(recipe.batchPrice) .. " total / " .. Model.Money(recipe.auction) .. " each")
-            button.prices:SetWidth(recipeTileWidth - pricesLeft - recipeHorizontalPadding)
-            CenterText(button.prices, button, pricesLeft, -10)
-            button.name:SetTextColor(unpack(difficulty.color))
-            button:Active(isSelected)
+            CenterText(button.name, button, layout.nameLeft, titleOffset, layout.nameHeight)
+            button.requiredSkill:SetShown(layout.requirement ~= "")
+            button.requiredSkill:SetText(layout.requirement)
+            button.requiredSkill:SetWidth(recipeRight - recipeIconLeft)
+            CenterText(button.requiredSkill, button, recipeIconLeft, -recipeRowHeight / 2 + ledgerVerticalPadding + recipeLineHeight / 2, recipeLineHeight)
+            button.rankValue:SetText(layout.value)
+            button.rankValue:SetWidth(layout.valueWidth)
+            local valueLeft = recipeRight - layout.valueWidth
+            local valueOffset = layout.batchSaleValue and recipeLineStride / 2 or 0
+            CenterText(button.rankValue, button, valueLeft, titleOffset + valueOffset, recipeLineHeight)
+            button.batchSaleValue:SetShown(layout.batchSaleValue ~= nil)
+            if layout.batchSaleValue then
+                button.batchSaleValue:SetText(layout.batchSaleValue)
+                button.batchSaleValue:SetWidth(layout.valueWidth)
+                CenterText(button.batchSaleValue, button, valueLeft, titleOffset - valueOffset, recipeLineHeight)
+            end
+            local negativeMargin = addon.state.sort == "margin" and recipe.rankValue and recipe.rankValue < 0
+            button.rankValue:SetTextColor(unpack(negativeMargin and colors.error or colors.text))
+            button.name:SetTextColor(unpack(recipe.learned and difficulty.color or colors.muted))
+            button:Active(isSelected, colors.recipeDetail)
         end
     end
     UI.listCount:SetText(firstIndex .. "–" .. (firstIndex + visibleCount - 1) .. " of " .. #UI.rows)
 end
 
+local function ShowSourceRows(details)
+    local valueLeft = 80
+    local top = 0
+    for index, detail in ipairs(details) do
+        local row = UI.sourceRows[index]
+        if not row then
+            row = {
+                label = Text(UI.sourceContent, "", valueLeft - 8, 0, 0, 11, colors.muted),
+                value = Text(UI.sourceContent, "", UI.sourceContent:GetWidth() - valueLeft, valueLeft, 0, 13),
+            }
+            row.value:SetWordWrap(true)
+            UI.sourceRows[index] = row
+        end
+        if index > 1 then top = top + 5 end
+        row.label:SetText(detail.label)
+        row.value:SetText(detail.value)
+        Place(row.label, UI.sourceContent, 0, top + 1)
+        Place(row.value, UI.sourceContent, valueLeft, top)
+        row.label:Show()
+        row.value:Show()
+        top = top + math.ceil(math.max(1 + row.label:GetStringHeight(), row.value:GetStringHeight()))
+    end
+    for index = #details + 1, #UI.sourceRows do
+        UI.sourceRows[index].label:Hide()
+        UI.sourceRows[index].value:Hide()
+    end
+    UI.sourceContent:SetHeight(top + 2)
+end
+
 function UI.Detail(recipe)
     if not UI.selectedRecipe or not recipe or UI.selectedRecipe.id ~= recipe.id then
         UI.materialScroll:SetVerticalScroll(0)
+        UI.sourceScroll:SetVerticalScroll(0)
         addon.state.craftFailure = nil
         addon.Targets.message = nil
         if UI.equippedPicker then UI.equippedPicker:Hide() end
     end
     UI.selectedRecipe = recipe
+    local unlearned = recipe ~= nil and not recipe.learned
+    UI.sourceHeading:SetShown(unlearned)
+    UI.sourceScroll:SetShown(unlearned)
+    for _, heading in ipairs(UI.materialHeadings) do heading:SetShown(not unlearned) end
+    UI.materialScroll:SetShown(not unlearned)
+    UI.mapQuery = nil
+    if unlearned then
+        local details, query, label, heading = addon.RecipeSources.Describe(recipe, UI.title:GetText())
+        UI.sourceHeading:SetText(heading)
+        ShowSourceRows(details)
+        UI.mapQuery = query
+        UI.sourceMap.label:SetText(label)
+        if query then Hint(UI.sourceMap, label, "Search MapSeek for " .. query .. ".") end
+    end
+    UI.sourceMap:SetShown(UI.mapQuery ~= nil and type(SlashCmdList.MAPSEEK) == "function")
     UI.pinRecipe:SetShown(recipe ~= nil)
-    UI.pinRecipe.label:SetText(recipe and ProfessionKitDB.pinnedRecipes[recipe.id] and "Unpin" or "Pin")
-    UI.conversionArrow:SetShown(recipe ~= nil)
-    UI.recipeTitle:SetText(recipe and recipe.outputName or "Select a recipe")
-    UI.recipeCategory:SetText(recipe and recipe.category or "")
+    local pinned = recipe and ProfessionKitDB.pinnedRecipes[recipe.id]
+    UI.pinRecipe.label:SetText(pinned and "Unpin recipe" or "Pin recipe")
+    UI.pinRecipe:Active(pinned)
+    UI.conversionArrow:SetShown(recipe ~= nil and not unlearned)
+    UI.recipeTitle:SetText(unlearned and recipe.name or recipe and recipe.outputName or "Select a recipe")
+    UI.recipeCategory:SetText(unlearned and "Unlearned" or recipe and recipe.category or "")
     UI.outputIcon:SetTexture(recipe and recipe.icon or 134400)
-    for _, row in ipairs(UI.materialRows) do row:Hide() end
+    for index = #(recipe and recipe.reagents or {}) + 1, #UI.materialRows do UI.materialRows[index]:Hide() end
     if recipe then
         for index, reagent in ipairs(recipe.reagents) do
             local row = UI.materialRows[index] or UI.MakeItemRow(UI.materialContent, 0, (index - 1) * materialRowStride)
             UI.materialRows[index] = row
+            if not row.buyCount then
+                row.buyCount = Text(row, "", 80, 0, 0, 10, colors.muted)
+                CenterText(row.buyCount, row, auctionColumn - padding, -9)
+            end
             row.icon:SetTexture(reagent.icon or 134400)
-            row.name:SetText(reagent.owned .. "/" .. reagent.required .. "  " .. reagent.name)
-            row.name:SetTextColor(unpack(reagent.owned >= reagent.required and colors.text or {1, 0.45, 0.4}))
             row.vendor:SetText(Model.Money(reagent.vendorBuy))
-            row.auction:SetText(Model.Money(reagent.auction))
+            row.auction:SetText(Model.Money(reagent.auction, "?"))
             SetTooltipLink(row, reagent.link)
             row:Show()
         end
     end
     local isEnchant = recipe and recipe.isEnchant or false
-    UI.recipeTitle:SetWidth(isEnchant and detailWidth - 62 - pinButtonWidth - padding * 2 or auctionColumn - 62 - padding)
-    UI.recipeTitle:SetWordWrap(isEnchant)
-    UI.recipeTitle:SetHeight(isEnchant and 44 or 24)
-    UI.recipeCategory:SetShown(not isEnchant)
-    UI.outputHeading:SetText(isEnchant and "Item to enchant" or "Output · per craft")
-    UI.vendorHeading:SetShown(not isEnchant)
-    UI.auctionHeading:SetShown(not isEnchant)
+    local fullTitleWidth = isEnchant or (unlearned and not recipe.age)
+    UI.recipeTitle:SetWidth(fullTitleWidth and detailWidth - 62 - padding or auctionColumn - 62 - padding)
+    UI.recipeTitle:SetWordWrap(isEnchant or unlearned)
+    UI.recipeTitle:SetHeight((isEnchant or unlearned) and 44 or 24)
+    UI.recipeCategory:SetShown(not isEnchant and not unlearned)
+    UI.outputHeading:SetText(isEnchant and "Item to enchant" or "Output per craft")
+    local showOutput = not unlearned or recipe.outputID ~= nil
+    UI.outputHeading:SetShown(showOutput)
+    UI.vendorHeading:SetShown(not isEnchant and showOutput)
+    UI.auctionHeading:SetShown(not isEnchant and showOutput)
     UI.targetPanel:SetShown(isEnchant)
     UI.enchantEffect:SetShown(isEnchant)
-    UI.outputRow:SetShown(recipe ~= nil and not isEnchant)
+    UI.outputRow:SetShown(recipe ~= nil and not isEnchant and showOutput)
+    local showBatchTotals = recipe and recipe.learned and recipe.available > 0 and recipe.outputID and not isEnchant and not recipe.isGathering
+    UI.batchTotals:SetShown(not not showBatchTotals)
+    if showBatchTotals then
+        UI.batchTotals.vendor:SetText(Model.Money(recipe.vendorTotal and recipe.vendorTotal * recipe.available, "?"))
+        UI.batchTotals.auction:SetText(recipe.bound and "—" or Model.Money(recipe.batchPrice, "?"))
+        UI.batchTotals:SetHeight(math.ceil(math.max(14, UI.batchTotals.vendor:GetStringHeight(), UI.batchTotals.auction:GetStringHeight())))
+    end
     if isEnchant then
         local target = addon.Targets.Selected(recipe)
         UI.targetName:SetText(target and target.name or "Choose an item")
@@ -917,12 +1509,13 @@ function UI.Detail(recipe)
             GameTooltip:Show()
         end)
         UI.targetSlot:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    elseif recipe then
+    elseif recipe and showOutput then
         local quantity = recipe.outputMin == recipe.outputMax and tostring(recipe.outputMin) or (recipe.outputMin .. "–" .. recipe.outputMax)
         UI.outputRow.icon:SetTexture(recipe.icon or 134400)
         UI.outputRow.name:SetText(quantity .. "  " .. recipe.outputName)
-        UI.outputRow.vendor:SetText(Model.Money(recipe.vendorTotal))
-        UI.outputRow.auction:SetText(recipe.bound and "Soulbound" or Model.Money(recipe.auctionTotal))
+        local vendor, auction = OutputSalePrices(recipe)
+        UI.outputRow.vendor:SetText(vendor)
+        UI.outputRow.auction:SetText(auction)
         SetTooltipLink(UI.outputRow, recipe.outputLink)
     end
     local priceAge = ""
@@ -934,7 +1527,7 @@ function UI.Detail(recipe)
 end
 
 function UI.ToggleEquippedPicker()
-    if addon.state.crafting or InCombatLockdown() then return end
+    if InCombatLockdown() then return end
     if UI.equippedPicker and UI.equippedPicker:IsShown() then UI.equippedPicker:Hide(); return end
     if not UI.equippedPicker then
         local frame = Panel(UI.frame, 340, 220, 0, 0)
@@ -943,7 +1536,7 @@ function UI.ToggleEquippedPicker()
         frame:SetFrameStrata("DIALOG")
         frame:EnableMouse(true)
         Text(frame, "Equipped items", 270, padding, padding, 15, colors.accent)
-        Button(frame, "×", 26, 26, 302, 6, function() frame:Hide() end, "quantity")
+        Button(frame, "×", 26, 26, 302, 6, function() frame:Hide() end, "square")
         frame.empty = Text(frame, "No equipped items can receive this enchant.", 300, padding, 48, 12, colors.muted)
         frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
         frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", padding, -40)
@@ -997,7 +1590,8 @@ function UI.RefreshStations()
     for _, button in ipairs(UI.professionButtons or {}) do
         local status = button:IsShown() and button.profession and addon.Stations.Read(button.profession)
         button.station:SetShown(status ~= nil and status ~= false)
-        if status then
+        if status and (button.station.tooltip ~= status.tooltip or button.station.texture ~= status.icon) then
+            button.station.tooltip, button.station.texture = status.tooltip, status.icon
             button.station.icon:SetTexture(status.icon)
             button.station.icon:SetDesaturated(not status.nearby)
             button.station.icon:SetAlpha(status.nearby and 1 or 0.4)
@@ -1007,27 +1601,39 @@ function UI.RefreshStations()
     end
 end
 
-function UI.Refresh()
+function UI.Refresh(revealSelection)
     UI.Build()
     local professions = addon.Client.Professions()
     UI.professionCount = #professions
+    local selectedProfession
     for index, button in ipairs(UI.professionButtons) do
         local profession = professions[index]
         button:SetShown(profession ~= nil)
         if profession then
             button.profession = profession
             button.label:SetText(profession.name)
-            button.rank:SetText(profession.rank .. " / " .. profession.maximum)
+            local levelLabel = "Level " .. profession.rank
+            local milestones = addon.professionSkillMilestones[profession.id]
+            local atTrainingCap = milestones and profession.rank == profession.maximum and profession.maximum > 0 and profession.maximum < milestones[#milestones]
+            if atTrainingCap then levelLabel = levelLabel .. "/" .. profession.maximum end
+            button.rank:SetText(levelLabel)
+            button.rank:SetTextColor(unpack(atTrainingCap and colors.trainingCap or colors.muted))
             button.icon:SetTexture(profession.icon)
             button:Active(profession.id == addon.state.professionID)
             button:SetWidth(navigationWidth - (profession.id == addon.state.professionID and padding or padding * 2))
+            local rankLeft = math.min(48, stationBadgeRight - button.station:GetWidth() - 3 - math.ceil(button.rank:GetUnboundedStringWidth()))
+            Place(button.rank, button, rankLeft, padding + 18)
             button.connector:SetShown(profession.id == addon.state.professionID)
             if profession.id == addon.state.professionID then
+                selectedProfession = profession
                 UI.title:SetText(profession.name)
-                UI.rank:SetText(profession.rank .. " / " .. profession.maximum)
+                UI.rank:SetText(atTrainingCap and levelLabel or (levelLabel .. " / " .. profession.maximum))
+                UI.rank:SetTextColor(unpack(atTrainingCap and colors.trainingCap or colors.accent))
             end
         end
     end
+    UI.selectedProfession = selectedProfession
+    UpdateSkillSlider(selectedProfession)
     UI.RefreshStations()
-    UI.RefreshList()
+    UI.RefreshList(revealSelection, true)
 end

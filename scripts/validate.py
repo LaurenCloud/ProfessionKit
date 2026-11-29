@@ -60,6 +60,8 @@ def render_scene(scene, destination):
         return tuple(round(channel * 255) for channel in channels[:3]) if channels else default
 
     def draw_widget(widget, image, draw):
+        if widget["kind"] == "Texture" and widgets.get(widget.get("parent"), {}).get("kind") == "Slider":
+            return  # The slider renderer positions its track and native thumb from the current value.
         x, y, width, height = rectangle(widget)
         if widget.get("backgroundColor"):
             background = color(widget["backgroundColor"], (30, 40, 50))
@@ -77,6 +79,20 @@ def render_scene(scene, destination):
         if widget.get("texture") == r"Interface\ChatFrame\UI-ChatIM-SizeGrabber-Up":
             for length in (4, 8, 12):
                 draw.line((x + width - length, y + height - 2, x + width - 2, y + height - length), fill=(173, 153, 115), width=2)
+        if widget["kind"] == "Slider" and widget.get("value") is not None:
+            if widget.get("alpha") == 0:
+                return
+            fraction = (widget["value"] - widget["minimum"]) / max(1, widget["maximum"] - widget["minimum"])
+            if widget.get("orientation") == "VERTICAL":
+                center = x + width / 2
+                thumb_top = y + fraction * (height - widget["thumbHeight"])
+                half_width = widget["thumbWidth"] / 2
+                draw.rectangle((center - half_width, thumb_top, center + half_width, thumb_top + widget["thumbHeight"]), fill=(143, 130, 102))
+            else:
+                left, right, middle = x + 9, x + width - 9, y + height / 2
+                draw.line((left, middle, right, middle), fill=(143, 125, 94), width=3)
+                thumb_x = left + fraction * (right - left)
+                draw.ellipse((thumb_x - 5, middle - 6, thumb_x + 5, middle + 6), fill=(234, 187, 73), outline=(81, 57, 29))
         if widget["kind"] == "StatusBar":
             minimum, maximum = widget.get("minimum", 0), widget.get("maximum", 1)
             progress = max(0, min(1, (widget.get("value", 0) - minimum) / (maximum - minimum)))
@@ -112,6 +128,16 @@ def render_scene(scene, destination):
                 image.paste(texture, (round(x), round(y)), texture)
             else:
                 draw.polygon((x + width / 2, y + height, x, y + height / 3, x + width, y + height / 3), fill=(196, 179, 132))
+        elif widget.get("texture") == r"Interface\AddOns\ProfessionKit\MinimapIcon.tga":
+            with Image.open(PROJECT / "ProfessionKit/MinimapIcon.tga") as logo:
+                size = (round(width), round(height))
+                mask = Image.new("L", size)
+                ImageDraw.Draw(mask).ellipse((0, 0, size[0] - 1, size[1] - 1), fill=255)
+                image.paste(logo.resize(size, Image.Resampling.LANCZOS), (round(x), round(y)), mask)
+        elif widget.get("texture") == r"Interface\Minimap\MiniMap-TrackingBorder":
+            draw.ellipse((x + 5, y + 3, x + 29, y + 27), outline=(200, 166, 92), width=2)
+        elif widget["kind"] == "Texture" and widget.get("lineColor"):
+            draw.rectangle((x, y, x + width - 1, y + height - 1), fill=color(widget["lineColor"], (255, 209, 0)))
         elif widget["kind"] == "Texture" and width:
             draw.rounded_rectangle((x, y, x + width, y + height), radius=4, fill=(82, 106, 116), outline=(137, 157, 153))
             draw.line((x + width * .2, y + height * .7, x + width * .7, y + height * .2), fill=(193, 211, 199), width=3)
@@ -123,6 +149,8 @@ def render_scene(scene, destination):
         coin_metals = [match.group(1) for match in coin_matches]
         text = re.sub(r"\|T[^|]*\|t", "● ", text)
         font = ImageFont.truetype(str(font_path), int(widget.get("fontSize", 13)))
+        if widget["kind"] == "EditBox" and widget.get("justify") == "CENTER":
+            y += (height - font.size) / 2
         lines = []
         for paragraph in text.splitlines():
             line = ""
@@ -155,7 +183,8 @@ def render_scene(scene, destination):
 
     # Draw consecutive descendants to a shared layer and composite only the viewport.
     layer, clip_box = image, None
-    for widget in scene:
+    # The recipe thumb sits above the rows. Its track belongs to the list underneath them.
+    for widget in sorted(scene, key=lambda widget: widget.get("orientation") == "VERTICAL" and widget["kind"] == "Slider"):
         parent = widgets.get(widget.get("parent"))
         while parent and not parent.get("clipsChildren"):
             parent = widgets.get(parent.get("parent"))
@@ -215,6 +244,8 @@ def main():
     background_runtime = load_addon()
     enchanting_runtime = load_addon()
     navigation_runtime = load_addon()
+    unlearned_runtime = load_addon()
+    refresh_runtime = load_addon()
     success = True
     error = None
     try:
@@ -222,26 +253,65 @@ def main():
         runtime.execute((PROJECT / "validation/craft_lifecycle.lua").read_text(encoding="utf-8"))
         runtime.execute((PROJECT / "validation/batch_timing.lua").read_text(encoding="utf-8"))
         runtime.execute((PROJECT / "validation/craft_diagnostics.lua").read_text(encoding="utf-8"))
+        refresh_runtime.execute((PROJECT / "validation/refresh_activity.lua").read_text(encoding="utf-8"))
         preferences_runtime.execute((PROJECT / "validation/preferences.lua").read_text(encoding="utf-8"))
         camping_runtime.execute((PROJECT / "validation/camping.lua").read_text(encoding="utf-8"))
         recipe_ranking_runtime.execute((PROJECT / "validation/recipe_ranking.lua").read_text(encoding="utf-8"))
+        recipe_ranking_runtime.execute((PROJECT / "validation/craft_margin.lua").read_text(encoding="utf-8"))
         recipe_controls_runtime.execute((PROJECT / "validation/recipe_controls.lua").read_text(encoding="utf-8"))
         recipe_controls_runtime.execute((PROJECT / "validation/window_height.lua").read_text(encoding="utf-8"))
-        quantity_reload_runtime = load_addon(saved_variables=plain(recipe_controls_runtime.globals().ProfessionKitDB))
-        quantity_reload_runtime.execute("""
+        recipe_controls_runtime.execute((PROJECT / "validation/skill_slider.lua").read_text(encoding="utf-8"))
+        profile_reload_runtime = load_addon(saved_variables=plain(recipe_controls_runtime.globals().ProfessionKitDB))
+        profile_reload_runtime.execute("""
+            ProfessionKitDB.multiplyByQuantity = false
+            ProfessionKitDB.maximumRecipeSkill = {[186] = "all"}
             Harness.Event("ADDON_LOADED", "ProfessionKit")
             ProfessionKitAddon.Open(186); Harness.Advance(1)
-            Harness.Check("Reload restores the unchecked quantity preference to state and UI", ProfessionKitAddon.state.multiplyByQuantity == false and not ProfessionKitAddon.UI.multiplyByQuantity:GetChecked())
+            Harness.Check("An old unchecked quantity preference is retired on reload", ProfessionKitDB.multiplyByQuantity == nil and ProfessionKitAddon.UI.multiplyByQuantity == nil)
             local UI = ProfessionKitAddon.UI
+            UI.showUnlearned:Click()
+            Harness.Check("An existing profile with All saved starts at the current Mining skill", UI.skillSlider.stops[UI.skillSlider:GetValue()] == Harness.professions[1].rank)
+            UI.showUnlearned:Click()
             Harness.Check("Reload restores the height chosen with the resize grip", UI.frame:GetHeight() == 610 and ProfessionKitDB.windowHeight == 610)
             Harness.Check("Reload restores the pinned Mining recipe by ID", UI.rows[1].id == 2657 and UI.rows[1].section == "Pinned"
-                and UI.recipeHeadings.Pinned:IsVisible() and UI.pinRecipe.label:GetText() == "Unpin")
+                and UI.recipeHeadings.Pinned:IsVisible() and UI.pinRecipe.label:GetText() == "Unpin recipe")
         """)
-        for check in plain(quantity_reload_runtime.globals().Harness.checks):
+        for check in plain(profile_reload_runtime.globals().Harness.checks):
             runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
         background_runtime.execute((PROJECT / "validation/background_crafting.lua").read_text(encoding="utf-8"))
         enchanting_runtime.execute((PROJECT / "validation/enchanting_stations.lua").read_text(encoding="utf-8"))
         navigation_runtime.execute((PROJECT / "validation/crafting_navigation.lua").read_text(encoding="utf-8"))
+        unlearned_runtime.execute((PROJECT / "validation/unlearned_recipes.lua").read_text(encoding="utf-8"))
+        recipe_reload = load_addon(saved_variables=plain(unlearned_runtime.globals().ProfessionKitDB))
+        recipe_reload.execute("""
+            Harness.recipes[3304].info.learned = false
+            ProfessionKitDB.showUnlearned = true  -- An older installation exited with the checkbox checked.
+            Harness.Event("ADDON_LOADED", "ProfessionKit")
+            ProfessionKitAddon.Open(186); Harness.Advance(1)
+            local UI = ProfessionKitAddon.UI
+            Harness.Check("Reload restores a pinned unlearned recipe with the filter off", not UI.showUnlearned:GetChecked()
+                and UI.rows[1].id == 3304 and UI.rows[1].section == "Pinned" and UI.rows[1].learned == false)
+            UI.showUnlearned:Click()
+            Harness.Event("PLAYER_LOGOUT")
+            Harness.Check("Exiting with Unlearned checked leaves no checkbox preference in saved settings",
+                UI.showUnlearned:GetChecked() and ProfessionKitDB.showUnlearned == nil)
+        """)
+        for check in plain(recipe_reload.globals().Harness.checks):
+            runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
+        navigation_reload = load_addon(saved_variables=plain(navigation_runtime.globals().ProfessionKitDB))
+        navigation_reload.globals().ProfessionKitRecipeBook = navigation_reload.table_from(plain(navigation_runtime.globals().ProfessionKitRecipeBook), recursive=True)
+        navigation_reload.execute("""
+            local addon = ProfessionKitAddon
+            Harness.Event("ADDON_LOADED", "ProfessionKit")
+            addon.Open(186); Harness.Advance(1)
+            addon.UI.create:Click()
+            C_TradeSkillUI.GetAllRecipeIDs = function() return {2657} end
+            addon.Open(197)
+            Harness.Check("A reloaded character can browse saved Tailoring with only Mining live", #addon.UI.rows == 13 and Harness.current == 186
+                and addon.state.crafting and not addon.UI.create.enabled and not addon.UI.recipeStatus:IsVisible())
+        """)
+        for check in plain(navigation_reload.globals().Harness.checks):
+            runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
         for open_from_menu in (False, True):
             first_open_runtime = load_addon()
             first_open_runtime.globals().Harness.openFromMenu = open_from_menu
@@ -253,6 +323,8 @@ def main():
         reload_runtime.execute("""
             local before = #ProfessionKitDB.craftDiagnostics.entries
             Harness.Event("ADDON_LOADED", "ProfessionKit")
+            local _, _, _, x, y = ProfessionKitAddon.launcher:GetPoint()
+            Harness.Check("Reload restores the dragged minimap button position", math.abs(x) < 0.01 and math.abs(y + 75) < 0.01)
             Harness.Check("Reload preserves the previous craft comparison", #ProfessionKitDB.craftDiagnostics.entries == before + 1
                 and ProfessionKitDB.craftDiagnostics.entries[before].kind == "saved")
             for index = 1, 170 do ProfessionKitAddon.Diagnostics.Record("bounded-capture", {index = index}) end
@@ -260,6 +332,13 @@ def main():
         """)
         for check in plain(reload_runtime.globals().Harness.checks):
             runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
+        auction_runtime = load_addon()
+        if arguments.auctionator_directory:
+            auction_runtime.globals().AuctionatorDirectory = arguments.auctionator_directory.as_posix()
+        auction_runtime.execute((PROJECT / "validation/auction_refresh.lua").read_text(encoding="utf-8"))
+        for check in plain(auction_runtime.globals().Harness.checks):
+            runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
+        runtime.globals().Harness.result.auctionRefresh = runtime.table_from(plain(auction_runtime.globals().Harness.result.auctionRefresh), recursive=True)
         if arguments.auctionator_directory and arguments.auctionator_settings:
             runtime.globals().AuctionatorDirectory = arguments.auctionator_directory.as_posix()
             runtime.globals().AuctionatorSettingsPath = arguments.auctionator_settings.as_posix()
@@ -271,13 +350,13 @@ def main():
     report = plain(harness.result) if success else {"checks": plain(harness.checks), "error": error}
     # Include partial workflow results on failure so the report cannot say every
     # check passed while omitting the session that actually failed.
-    for session in (preferences_runtime, camping_runtime, recipe_ranking_runtime, recipe_controls_runtime, background_runtime, enchanting_runtime, navigation_runtime):
+    for session in (preferences_runtime, camping_runtime, recipe_ranking_runtime, recipe_controls_runtime, background_runtime, enchanting_runtime, navigation_runtime, unlearned_runtime, refresh_runtime):
         report["checks"].extend(plain(session.globals().Harness.checks))
     report["timestamp"] = datetime.now(timezone.utc).isoformat()
     report["passed"] = success
     report["sourceHashes"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (PROJECT / "ProfessionKit").iterdir() if path.is_file()}
     (arguments.output_directory / "integration-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    for session in (harness, preferences_runtime.globals().Harness, camping_runtime.globals().Harness, recipe_ranking_runtime.globals().Harness, recipe_controls_runtime.globals().Harness, enchanting_runtime.globals().Harness, navigation_runtime.globals().Harness):
+    for session in (harness, preferences_runtime.globals().Harness, camping_runtime.globals().Harness, recipe_ranking_runtime.globals().Harness, recipe_controls_runtime.globals().Harness, enchanting_runtime.globals().Harness, navigation_runtime.globals().Harness, unlearned_runtime.globals().Harness):
         for name, scene in session.snapshots.items():
             converted = plain(scene)
             (arguments.output_directory / f"{name}.json").write_text(json.dumps(converted, indent=2, ensure_ascii=False), encoding="utf-8")

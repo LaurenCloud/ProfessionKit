@@ -23,6 +23,39 @@ local function Copy(value, depth)
     return result
 end
 
+function Diagnostics.Snapshot(value)
+    return Copy(value, 0)
+end
+
+-- Observe frame boundaries briefly after opening the window or changing Unlearned.
+-- This distinguishes a slow first frame from later changes to the displayed window.
+local windowObserver = CreateFrame("Frame")
+Diagnostics.windowSamples = {}
+local function WindowBounds()
+    local frame = addon.UI.frame
+    return frame:IsVisible(), frame:GetHeight(), frame:GetScale(), frame:GetAlpha()
+end
+
+function Diagnostics.ObserveWindow(action, started)
+    local visible, height, scale, alpha = WindowBounds()
+    local sample = {timestamp = time(), professionID = addon.state.professionID, showUnlearned = addon.state.showUnlearned,
+        matchingRecipes = #(addon.UI.rows or {}), selected = addon.state.selected, frames = 0, windowChanges = 0,
+        laterMaxFrameMilliseconds = 0, milliseconds = started and debugprofilestop() - started}
+    Diagnostics.windowSamples[action] = sample
+    local deadline = GetTime() + 5
+    windowObserver:SetScript("OnUpdate", function(self, elapsed)
+        local nowVisible, nowHeight, nowScale, nowAlpha = WindowBounds()
+        if nowVisible ~= visible or nowHeight ~= height or nowScale ~= scale or nowAlpha ~= alpha then
+            sample.windowChanges = sample.windowChanges + 1
+            visible, height, scale, alpha = nowVisible, nowHeight, nowScale, nowAlpha
+        end
+        sample.frames = sample.frames + 1
+        if sample.frames == 1 then sample.firstFrameMilliseconds = elapsed * 1000
+        else sample.laterMaxFrameMilliseconds = math.max(sample.laterMaxFrameMilliseconds, elapsed * 1000) end
+        if GetTime() >= deadline or not nowVisible then self:SetScript("OnUpdate", nil) end
+    end)
+end
+
 local function Read(callback, ...)
     if type(callback) ~= "function" then return "<unavailable>" end
     local success, value = pcall(callback, ...)
@@ -90,7 +123,7 @@ local professionEvents = {
     TRADE_SKILL_SHOW = true, TRADE_SKILL_CLOSE = true, TRADE_SKILL_DATA_SOURCE_CHANGED = true,
 }
 
-function Diagnostics.Event(event, firstArgument, secondArgument, thirdArgument)
+function Diagnostics.Event(event, firstArgument, secondArgument, thirdArgument, fourthArgument)
     if event == "TRADE_SKILL_CRAFT_BEGIN" then
         lastCraftTime, lastRecipeID = GetTime(), firstArgument
     end
@@ -103,7 +136,11 @@ function Diagnostics.Event(event, firstArgument, secondArgument, thirdArgument)
             details.itemID, details.quantity = firstArgument.itemID, firstArgument.quantity
         end
     elseif event:match("^UNIT_SPELLCAST_") and firstArgument == "player" and recentCraft then
-        details = {spellID = thirdArgument}
+        local castGUID, spellID = secondArgument, thirdArgument
+        if event == "UNIT_SPELLCAST_SENT" then castGUID, spellID = thirdArgument, fourthArgument end
+        details = {}
+        if not issecretvalue or not issecretvalue(castGUID) then details.castGUID = castGUID end
+        if not issecretvalue or not issecretvalue(spellID) then details.spellID = spellID end
     elseif event == "UI_ERROR_MESSAGE" and recentCraft then
         details = {errorID = firstArgument, message = secondArgument}
     elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
@@ -141,6 +178,6 @@ function Diagnostics.Initialize()
     local events = CreateFrame("Frame")
     events:SetScript("OnEvent", function(_, ...) Diagnostics.Event(...) end)
     for event in pairs(professionEvents) do events:RegisterEvent(event) end
-    for _, event in ipairs({"UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_FAILED",
+    for _, event in ipairs({"UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_FAILED",
         "UNIT_SPELLCAST_INTERRUPTED", "UI_ERROR_MESSAGE", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN", "PLAYER_LOGOUT"}) do events:RegisterEvent(event) end
 end

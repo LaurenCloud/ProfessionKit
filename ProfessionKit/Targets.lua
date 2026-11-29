@@ -15,7 +15,9 @@ function Targets.Eligible(recipe, equipmentOnly)
     if not recipe or not recipe.isEnchant or not C_TradeSkillUI.GetEnchantItems then return items end
     -- This is the native enchant picker's eligibility list, including the item's
     -- level restrictions. Never infer eligibility from a name or equipment type.
-    for _, itemGUID in ipairs(C_TradeSkillUI.GetEnchantItems(recipe.id) or {}) do
+    local success, eligibleItems = pcall(C_TradeSkillUI.GetEnchantItems, recipe.id)
+    if not success then return items end
+    for _, itemGUID in ipairs(eligibleItems or {}) do
         local location = C_Item.GetItemLocation(itemGUID)
         local itemID = CarriedLocation(location) and C_Item.GetItemID(location)
         if itemID and (not equipmentOnly or location:IsEquipmentSlot()) then
@@ -42,7 +44,7 @@ function Targets.Selected(recipe)
 end
 
 function Targets.Select(recipe, itemGUID)
-    if InCombatLockdown() or addon.state.crafting then return false end
+    if InCombatLockdown() then return false end
     for _, item in ipairs(Targets.Eligible(recipe)) do
         if item.guid == itemGUID then
             Targets.selectedGUID, Targets.message = itemGUID, nil
@@ -55,7 +57,7 @@ function Targets.Select(recipe, itemGUID)
 end
 
 function Targets.Drop(recipe)
-    if InCombatLockdown() or addon.state.crafting then return false end
+    if InCombatLockdown() then return false end
     local location = C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem()
     if not location then return false end
     local itemGUID = C_Item.GetItemGUID(location)
@@ -67,7 +69,6 @@ function Targets.Drop(recipe)
 end
 
 function Targets.Clear()
-    if addon.state.crafting then return end
     Targets.selectedGUID, Targets.message = nil, nil
 end
 

@@ -33,7 +33,7 @@ C_TradeSkillUI.CraftEnchant = function(id, count, reagents, location)
     harness.lastEnchant = {id = id, count = count, location = location, guid = location.guid}
     if harness.askConfirmation then harness.confirmEnchant = true; return end
     harness.casting = true
-    harness.Event("UNIT_SPELLCAST_START", "player", "enchant-cast", id)
+    harness.StartCast(id)
 end
 local spellCooldowns, spellCharges = {}, {}
 C_Spell.GetSpellCooldown = function(id) return spellCooldowns[id] end
@@ -50,7 +50,7 @@ local function Select(id)
 end
 local function Finish()
     harness.casting, harness.confirmEnchant = false, false
-    harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", "enchant-cast", 7457)
+    harness.CompleteCraft(7457)
     harness.Advance(0.2)
 end
 
@@ -99,6 +99,10 @@ UI.quantity:SetText("7")
 UI.create:Click()
 harness.Check("Enchant dispatches exactly one native targeted cast", harness.lastEnchant.id == 7457 and harness.lastEnchant.count == 1 and harness.lastEnchant.guid == "worn-bracers")
 harness.Check("Enchant records diagnostic call and confirms progress from cast event", addon.state.craftRequest.started and UI.craftProgress:IsShown())
+UI.equipped:Click()
+harness.Check("The equipped picker can be browsed during an enchant without starting another cast", UI.equippedPicker:IsShown()
+    and not UI.create.enabled and addon.state.craftRequest.targetGUID == "worn-bracers")
+UI.equippedPicker:Hide()
 Finish()
 harness.Check("Finished enchant retains the target for repeat casting", addon.Targets.selectedGUID == "worn-bracers" and UI.create.enabled)
 harness.Snapshot("enchanting-equipped-selected")
@@ -125,7 +129,7 @@ harness.Check("Overwrite dialog keeps request pending without fake progress", ad
     and UI.craftStatus:GetText():find("Confirm"))
 harness.confirmEnchant = false
 harness.casting = true
-harness.Event("UNIT_SPELLCAST_START", "player", "enchant-cast", 7457)
+harness.StartCast(7457)
 harness.Check("Accepting native overwrite starts the real progress bar", UI.craftProgress:IsShown())
 Finish()
 UI.create:Click(); harness.Advance(3.1)
@@ -147,7 +151,7 @@ addon.Craft(true)
 harness.Check("Hidden Create all cannot enqueue a single-craft recipe", #harness.crafts == before)
 addon.state.craftFailure = nil; UI.RefreshCraftButtons(); UI.create:Click()
 harness.Check("Single craft ignores stale quantity from previous recipe", harness.crafts[#harness.crafts].count == 1)
-harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", "single-copper", 2657)
+harness.CompleteCraft(2657)
 harness.casting = false; harness.Event("UPDATE_TRADESKILL_CAST_STOPPED"); harness.Advance(.2)
 copper.info.canCreateMultiple = true
 copper.cooldown = 180; addon.Refresh()
@@ -156,7 +160,7 @@ harness.Snapshot("recipe-cooldown")
 copper.charges, copper.maximumCharges = 2, 3
 addon.Refresh(); UI.createAll:Click()
 harness.Check("Recharging recipe allows only its remaining charges", harness.crafts[#harness.crafts].count == 2)
-for index = 1, 2 do harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", "charged-copper-" .. index, 2657) end
+for index = 1, 2 do harness.CompleteCraft(2657) end
 harness.casting = false; harness.Event("UPDATE_TRADESKILL_CAST_STOPPED"); harness.Advance(.2)
 copper.charges = 0; addon.Refresh()
 harness.Check("Exhausted recipe charges block crafting while recharging", not UI.create.enabled and not UI.createAll.enabled)
@@ -176,7 +180,7 @@ spellCooldowns[2657], spellCooldowns[61304] = nil, nil
 spellCharges[2657] = {currentCharges = 1, maxCharges = 3, cooldownStartTime = harness.now, cooldownDuration = 30}
 addon.Refresh(); UI.createAll:Click()
 harness.Check("Spell charge fallback caps Create all", harness.crafts[#harness.crafts].count == 1)
-harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", "charged-copper", 2657)
+harness.CompleteCraft(2657)
 harness.casting = false; harness.Event("UPDATE_TRADESKILL_CAST_STOPPED"); harness.Advance(.2)
 spellCharges[2657] = nil
 C_TradeSkillUI.GetRecipeCooldown = nativeCooldown
@@ -217,3 +221,12 @@ harness.Check("Unavailable station data never retains a stale green badge", mini
 C_TradeSkillUI.GetRecipeRequirements = readRequirements
 UI.RefreshStations()
 harness.Snapshot("profession-station-badges")
+local function BadgeRight(tab)
+    local _, _, relativePoint, offset = tab.station:GetPoint()
+    return offset + (relativePoint == "BOTTOMRIGHT" and tab:GetWidth() or 0)
+end
+local miningTab, cookingTab = UI.professionButtons[1], UI.professionButtons[3]
+local selectedMiningRight = BadgeRight(miningTab)
+cookingTab:Click(); harness.Advance(1)
+harness.Check("Mining and Cooking station icons stay in the same column when selection moves", cookingTab:GetWidth() > miningTab:GetWidth()
+    and selectedMiningRight == BadgeRight(miningTab) and selectedMiningRight == BadgeRight(cookingTab))

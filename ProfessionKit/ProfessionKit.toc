@@ -2,15 +2,20 @@
 ## Title: ProfessionKit
 ## Notes: A professions window with recipe rankings, material prices and batch crafting.
 ## Author: Lauren
-## Version: 0.3.1
+## Version: 0.6.0
 ## X-License: MIT
 ## SavedVariables: ProfessionKitDB
+## SavedVariablesPerCharacter: ProfessionKitRecipeBook
 ## OptionalDeps: Auctionator
-## IconTexture: Interface\Icons\Trade_Tailoring
+## IconTexture: Interface\AddOns\ProfessionKit\ProfessionKit.tga
 Model.lua
+RecipeCatalog.lua
+RecipeSources.lua
 Client.lua
 Targets.lua
 Stations.lua
 UI.lua
+AuctionPanel.lua
+AuctionRefresh.lua
 Diagnostics.lua
 Core.lua

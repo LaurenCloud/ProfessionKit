@@ -32,7 +32,11 @@ for _, entry in ipairs(ProfessionKitDB.craftDiagnostics.entries) do
     if entry.kind == "craft-watch-resumed" and entry.details.timerDelay > 1 then resumed = true end
 end
 harness.Check("Delayed timer recovery is recorded for live diagnosis", resumed)
-for index = 1, 5 do harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", "queued-success-" .. index, 2657) end
+for index = 1, 5 do
+    local castGUID = "queued-success-" .. index
+    harness.Event("UNIT_SPELLCAST_SENT", "player", "", castGUID, 2657)
+    harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", castGUID, 2657)
+end
 harness.Check("Deferred completion events finish the batch and clear its countdown", not addon.state.crafting and not UI.craftProgress:IsShown() and UI.craftRemaining:GetText() == "" and not addon.state.craftFailure)
 harness.Check("Background recovery never restarts crafting", #harness.crafts == 1)
 
@@ -45,7 +49,7 @@ harness.casting = true
 harness.Event("UNIT_SPELLCAST_START", "player", "next-cast", 2657)
 harness.Check("A new cast clears the pending idle observation", request.idleSince == nil)
 harness.casting = false
-harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", "cancelled-cast", 2657)
+harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", harness.castGUID, 2657)
 harness.Check("A real interruption still clears progress immediately", not addon.state.crafting and not UI.craftProgress:IsShown() and UI.recipeStatus:GetText() == "Crafting interrupted.")
 
 UI.create:Click(); harness.casting = false

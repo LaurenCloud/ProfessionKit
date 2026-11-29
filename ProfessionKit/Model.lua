@@ -2,8 +2,8 @@ local _, addon = ...
 addon.Model = {}
 local Model = addon.Model
 
-function Model.Money(copper)
-    if copper == nil then return "—" end
+function Model.Money(copper, missingPriceText)
+    if copper == nil then return missingPriceText or "—" end
     local sign = copper < 0 and "−" or ""
     copper = math.floor(math.abs(copper) + 0.5)
     return sign .. GetMoneyString(copper, true)
@@ -39,10 +39,33 @@ function Model.Difficulty(recipe)
     return Model.difficulties[recipe.canSkillUp and recipe.difficulty or 3] or Model.difficulties[3]
 end
 
+function Model.CraftMargin(recipe, crafts, auctionCutPercent)
+    if not recipe.outputID or recipe.bound or recipe.isEnchant or recipe.isGathering or recipe.unsupported
+        or not recipe.knownReagents or (not recipe.learned and #recipe.reagents == 0)
+        or crafts < 1 or crafts ~= math.floor(crafts) then return nil, nil end
+    local purchases = 0
+    for _, reagent in ipairs(recipe.reagents) do
+        local needed = reagent.required * crafts
+        local missing = needed - reagent.owned
+        if missing > 0 then
+            if reagent.bound or not reagent.auction then return nil, nil end
+            purchases = purchases + missing * reagent.auction
+        end
+    end
+    if not recipe.auctionTotal then return nil, purchases end
+    local salePrice = recipe.auctionTotal * crafts
+    local auctionCut = math.floor(salePrice * auctionCutPercent / 100)
+    return salePrice - auctionCut - purchases, purchases
+end
+
 function Model.PriceRecipe(recipe)
     recipe.auctionTotal = recipe.auction and recipe.auction * recipe.outputMin or nil
     recipe.vendorTotal = recipe.vendorSell and recipe.vendorSell * recipe.outputMin or nil
     recipe.batchPrice = recipe.auctionTotal and recipe.auctionTotal * recipe.available or nil
+    if recipe.canSkillUp == nil then
+        recipe.skillPerCraft, recipe.skillEstimate = nil, nil
+        return
+    end
     local chance = ({ [0] = 1, [1] = 0.5, [2] = 0.2, [3] = 0 })[recipe.difficulty] or 0
     -- Cap the estimate at the recipe's gray threshold as well as the trained skill cap.
     -- Color alone cannot tell us the exact probability curve; the UI calls this an estimate.
@@ -52,33 +75,44 @@ end
 
 local sectionOrder = {Pinned = 1, Recipes = 2, Camping = 3}
 
-function Model.Select(recipes, query, sort, multiplyByQuantity, pinnedRecipes)
+local function RankValue(recipe, sort)
+    if sort == "margin" then return recipe.marginPerCraft end
+    if sort == "auction" then
+        if not recipe.outputID or recipe.bound or recipe.isEnchant then return nil end
+        if recipe.available == 0 then return recipe.auctionTotal end
+        return recipe.batchPrice
+    end
+    if recipe.available > 0 then return recipe.skillEstimate end
+    return recipe.skillPerCraft
+end
+
+function Model.Select(recipes, query, sort, pinnedRecipes, showUnlearned, maximumSkill, catalog)
     local rows = {}
+    local auctionCutPercent = addon.Client.AuctionCutPercent()
     query = (query or ""):lower()
     for _, recipe in ipairs(recipes) do
         local matches = recipe.name:lower():find(query, 1, true) or recipe.category:lower():find(query, 1, true)
-        if matches then
+        local entry = catalog and catalog[recipe.id]
+        local requiredSkill = recipe.requiredSkill or (entry and entry.skill)
+        local withinSkill = not maximumSkill or (requiredSkill and requiredSkill <= maximumSkill)
+        if matches and withinSkill and (recipe.learned or showUnlearned or pinnedRecipes[recipe.id]) then
+            recipe.marginPerCraft, recipe.purchasesPerCraft = Model.CraftMargin(recipe, 1, auctionCutPercent)
+            recipe.rankValue = RankValue(recipe, sort)
             if pinnedRecipes[recipe.id] then recipe.section = "Pinned"
             elseif recipe.isCamping then recipe.section = "Camping"
             else recipe.section = "Recipes" end
             rows[#rows + 1] = recipe
         end
     end
-    local function Score(recipe)
-        if sort == "skill" then
-            if multiplyByQuantity then return recipe.skillEstimate end
-            return recipe.skillPerCraft
-        end
-        if sort == "auction" then
-            if multiplyByQuantity then return recipe.batchPrice end
-            return recipe.auctionTotal
-        end
-    end
     table.sort(rows, function(left, right)
         if left.section ~= right.section then return sectionOrder[left.section] < sectionOrder[right.section] end
-        local leftScore, rightScore = Score(left), Score(right)
+        if not showUnlearned and (left.available > 0) ~= (right.available > 0) then return left.available > 0 end
+        local leftScore, rightScore = left.rankValue, right.rankValue
+        if sort == "skill" and leftScore == rightScore then
+            leftScore, rightScore = left.marginPerCraft, right.marginPerCraft
+        end
         if leftScore == rightScore then
-            if left.available ~= right.available then return left.available > right.available end
+            if sort ~= "margin" and left.available ~= right.available then return left.available > right.available end
             if left.name == right.name then return left.id < right.id end
             return left.name < right.name
         end

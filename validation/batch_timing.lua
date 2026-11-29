@@ -2,15 +2,25 @@ local harness, addon = Harness, ProfessionKitAddon
 local UI = addon.UI
 UI.quantity:SetText("3")
 addon.Refresh()
-harness.Check("Create all preview uses live recipe cast time and inventory", UI.recipeStatus:GetText() == "Create all: est. 18s total")
+harness.Check("Create all is ready without an idle duration", UI.createAll.enabled and UI.selectedRecipe.castSeconds > 0 and UI.recipeStatus:GetText() == "")
 harness.Check("Idle recipes have no progress bar or wheel", not UI.craftProgress:IsShown() and not UI.craftWheel:IsShown())
-harness.Check("Quantity controls use native square artwork with centered readable symbols", UI.minus.template == "UIPanelSquareButton,BackdropTemplate" and UI.plus.template == UI.minus.template
-    and UI.minus:GetWidth() == UI.minus:GetHeight() and UI.plus:GetWidth() == UI.plus:GetHeight()
-    and UI.minus.label.fontSize == 18 and UI.plus.label.fontSize == 18 and UI.plus.label:GetPoint() == "CENTER")
+local strokes = {}
+for _, texture in ipairs(harness.frames) do
+    if (texture.parent == UI.plus or texture.parent == UI.minus) and texture.kind == "Texture" and texture:IsShown() then
+        local point, parent, relativePoint, x, y = texture:GetPoint()
+        if point == "CENTER" and parent == texture.parent and relativePoint == "CENTER" and x == 0 and y == 0 then
+            local symbol = parent == UI.plus and "plus" or "minus"
+            strokes[symbol .. texture:GetWidth() .. "x" .. texture:GetHeight()] = true
+        end
+    end
+end
+harness.Check("Quantity signs use centered horizontal and vertical strokes", strokes.plus12x2 and strokes.plus2x12 and strokes.minus12x2 and not strokes.minus2x12)
+harness.Check("Quantity field and buttons are matching squares with a centered number", UI.quantity.background:GetWidth() == 38 and UI.quantity.background:GetHeight() == 38
+    and UI.plus:GetWidth() == 38 and UI.minus:GetHeight() == 38 and UI.quantity.justify == "CENTER")
 UI.plus:Click(); harness.Check("Plus still increases the requested quantity", UI.quantity:GetText() == "4")
 UI.minus:Click(); harness.Check("Minus still decreases the requested quantity", UI.quantity:GetText() == "3")
 harness.Check("Recipe tiles use native item or recipe icons", UI.recipeButtons[1].icon.texture == UI.recipeButtons[1].recipe.icon)
-harness.Check("Compact search is separate from sort and the quantity modifier", UI.search.background:GetHeight() == 28 and UI.multiplyByQuantity.kind == "CheckButton")
+harness.Check("Compact search sits above the sort buttons", UI.search.background:GetHeight() == 28 and select(5, UI.search.background:GetPoint()) > select(5, UI.skillSort:GetPoint()))
 local _, _, _, _, ageTop = UI.market:GetPoint()
 harness.Check("AH age sits in the header and cost/margin text is removed", ageTop == -14 and UI.cost == nil and UI.market:GetText() == "AH prices\n1 day old")
 
@@ -98,11 +108,11 @@ SelectRecipe(2657)
 harness.Check("Returning the active row to view restores its wheel", WheelMarksCopper())
 
 harness.castEnd = harness.castEnd + 1
-harness.Event("UNIT_SPELLCAST_DELAYED", "player", "delayed-cast", 2657)
+harness.Event("UNIT_SPELLCAST_DELAYED", "player", harness.castGUID, 2657)
 harness.Check("Cast delay updates both displayed time estimates", UI.craftStatus:GetText() == "Crafting 1/3\nest. 12s total" and UI.craftRemaining:GetText() == "11s left")
 harness.Check("Cast delay also corrects estimated batch progress", math.abs(UI.craftProgress:GetValue() - 1 / 12) < 0.0001)
 harness.casting = false
-harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", "interrupted-cast", 2657)
+harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", harness.castGUID, 2657)
 harness.Check("Cancellation removes the wheel and batch panel and leaves the recipe failure", UI.recipeStatus:GetText() == "Crafting interrupted." and addon.state.craftRequest == nil and not wheel:IsShown() and not UI.craftingPanel:IsShown())
 
 harness.missingSpellData = true
@@ -125,7 +135,7 @@ harness.castDuration = 2
 UI.create:Click()
 harness.Check("Actual cast timing can supply missing recipe duration", UI.craftStatus:GetText() == "Crafting 1/1\nest. 2s total" and UI.craftRemaining:GetText() == "2s left" and UI.craftProgress:IsShown())
 harness.casting = false
-harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", "finished-cast", 2657)
+harness.CompleteCraft(2657)
 harness.missingSpellData, harness.castDuration = nil, nil
 addon.Refresh()
-harness.Check("Completed batch clears its wheel and panel and restores preview", UI.recipeStatus:GetText() == "Create all: est. 18s total" and not wheel:IsShown() and not UI.craftingPanel:IsShown())
+harness.Check("Completed batch clears its wheel, panel and timing", UI.recipeStatus:GetText() == "" and not wheel:IsShown() and not UI.craftingPanel:IsShown())

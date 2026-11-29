@@ -12,8 +12,7 @@ end
 local messagesBefore = #harness.messages
 UI.quantity:SetText("1")
 harness.silentCraft = true
-local estimateSize, estimateColor = UI.recipeStatus.fontSize, UI.recipeStatus.textColor
-local estimateTop = select(5, UI.recipeStatus:GetPoint())
+local idleFontSize = UI.recipeStatus.fontSize
 
 UI.create:Click()
 harness.Event("UNIT_SPELLCAST_FAILED", "player", "mounted-cast", 2657)
@@ -21,22 +20,19 @@ harness.Check("Failed craft unlocks Create immediately", UI.create.enabled and U
 harness.Event("UI_ERROR_MESSAGE", 57, "You are mounted.")
 addon.Refresh()
 harness.Check("Mounted rejection from the saved Forever event sequence survives refresh", UI.recipeStatus:GetText() == "You are mounted.")
-harness.Check("Craft rejection uses larger type and the red requirement color", UI.recipeStatus.fontSize > estimateSize
+harness.Check("Craft rejection uses larger type and the red requirement color", UI.recipeStatus.fontSize > idleFontSize
     and UI.recipeStatus.textColor[1] == UI.requirements.textColor[1] and UI.recipeStatus.textColor[2] == UI.requirements.textColor[2]
     and UI.recipeStatus.textColor[3] == UI.requirements.textColor[3])
 local _, _, _, failureLeft, failureTop = UI.recipeStatus:GetPoint()
-local controlsBottom = -select(5, UI.create:GetPoint()) + UI.create:GetHeight()
+local controlsBottom = select(5, UI.create:GetPoint()) - UI.create:GetHeight()
 harness.Check("Craft failure is centered beneath the controls with padding above and below", UI.recipeStatus.justify == "CENTER"
-    and failureLeft * 2 + UI.recipeStatus:GetWidth() == UI.detail:GetWidth() and -failureTop - controlsBottom == 16
-    and UI.detail:GetHeight() + failureTop - UI.recipeStatus:GetStringHeight() == 16)
+    and failureLeft * 2 + UI.recipeStatus:GetWidth() == UI.detail:GetWidth() and controlsBottom - failureTop == 16
+    and UI.detailContentHeight + failureTop - UI.recipeStatus:GetStringHeight() == 16)
 harness.Snapshot("mining-craft-failure")
 harness.Event("UI_ERROR_MESSAGE", 0, "Unrelated error")
 harness.Check("Another UI error keeps the displayed craft reason intact", UI.recipeStatus:GetText() == "You are mounted.")
 UI.quantity:SetText("2")
-harness.Check("Clearing the failure restores the muted craft estimate", UI.recipeStatus:GetText():find("est.", 1, true)
-    and UI.recipeStatus.justify == "LEFT" and select(5, UI.recipeStatus:GetPoint()) == estimateTop
-    and UI.recipeStatus.fontSize == estimateSize and UI.recipeStatus.textColor[1] == estimateColor[1]
-    and UI.recipeStatus.textColor[2] == estimateColor[2] and UI.recipeStatus.textColor[3] == estimateColor[3])
+harness.Check("Clearing the failure leaves the idle controls without a status line", UI.recipeStatus:GetText() == "" and UI.create.enabled)
 UI.quantity:SetText("1")
 
 UI.create:Click()
@@ -77,7 +73,7 @@ harness.Check("Observation does not add or repeat craft calls", #harness.crafts 
 harness.Check("Native cast-start event is recorded", Last("UNIT_SPELLCAST_START").details.spellID == 2657)
 harness.inventory[2770] = 5
 harness.inventory[2840] = (harness.inventory[2840] or 0) + 1
-harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", "simulation-cast", 2657)
+harness.CompleteCraft(2657)
 harness.Event("TRADE_SKILL_ITEM_CRAFTED_RESULT", {itemID = 2840, quantity = 1})
 harness.casting = false
 harness.Event("UPDATE_TRADESKILL_CAST_STOPPED")

@@ -72,6 +72,7 @@ function methods:GetPoint()
     local point = self.points[1]
     return point[1], harness.frames[point[2]], point[3], point[4], point[5]
 end
+function methods:GetNumPoints() return #self.points end
 function methods:ClearAllPoints() self.points = {} end
 function methods:SetAllPoints(relative)
     self:ClearAllPoints()
@@ -105,11 +106,15 @@ function methods:SetAlpha(alpha) self.alpha = alpha end
 function methods:GetAlpha() return self.alpha or 1 end
 function methods:CreateFontString(name) return Widget("FontString", name, self) end
 function methods:CreateTexture(name) return Widget("Texture", name, self) end
+function methods:CreateMaskTexture() return Widget("MaskTexture", nil, self) end
+function methods:AddMaskTexture(mask) self.mask = mask end
+function methods:SetFrameLevel(level) self.frameLevel = level end
+function methods:GetFrameLevel() return self.frameLevel or (self.parent and self.parent:GetFrameLevel() + 1) or 0 end
 function methods:SetText(text)
     if self.nativeText then self.nativeText:SetText(text) else self.text = text; self:Run("OnTextChanged") end
 end
 function methods:GetFontString() return self.nativeText end
-function methods:GetText() return self.text or "" end
+function methods:GetText() return self.nativeText and self.nativeText:GetText() or self.text or "" end
 function methods:GetStringWidth()
     return math.min(self:GetWidth(), self:GetUnboundedStringWidth())
 end
@@ -119,7 +124,8 @@ function methods:GetUnboundedStringWidth()
 end
 function methods:GetStringHeight()
     local lines = 0
-    for line in (self:GetText() .. "\n"):gmatch("(.-)\n") do
+    local visibleText = self:GetText():gsub("|T.-|t", "..")
+    for line in (visibleText .. "\n"):gmatch("(.-)\n") do
         lines = lines + math.max(1, math.ceil(#line * (self.fontSize or 13) * 0.53 / math.max(1, self.width)))
     end
     return lines * ((self.fontSize or 13) + 2)
@@ -131,15 +137,33 @@ function methods:SetTextColor(...) self.textColor = {...} end
 function methods:SetShadowColor(...) self.shadowColor = {...} end
 function methods:SetShadowOffset(horizontal, vertical) self.shadowOffset = {horizontal, vertical} end
 function methods:SetJustifyH(value) self.justify = value end
-function methods:SetWordWrap(value) self.wrap = value end
+function methods:SetWordWrap(value)
+    assert(type(value) == "boolean", "SetWordWrap requires a boolean")
+    self.wrap = value
+end
 function methods:SetBackdropColor(...) self.backgroundColor = {...} end
 function methods:SetBackdropBorderColor(...) self.borderColor = {...} end
-function methods:SetBackdrop(backdrop) self.backdrop = backdrop end
+function methods:SetBackdrop(backdrop)
+    self.backdrop = backdrop
+    if not backdrop then self.backgroundColor, self.borderColor = nil, nil end
+end
 function methods:SetTexture(texture) self.texture = texture end
 function methods:SetStatusBarTexture(texture) self.statusBarTexture = texture end
 function methods:SetStatusBarColor(...) self.statusBarColor = {...} end
 function methods:SetMinMaxValues(minimum, maximum) self.minimum, self.maximum = minimum, maximum end
-function methods:SetValue(value) self.value = value end
+function methods:SetOrientation(orientation) self.orientation = orientation end
+function methods:SetObeyStepOnDrag(obey) self.obeyStep = obey end
+function methods:SetValueStep(step) self.valueStep = step end
+function methods:SetThumbTexture(asset)
+    self.thumb = self:CreateTexture(nil, "ARTWORK")
+    self.thumb:SetTexture(asset)
+end
+function methods:GetThumbTexture() return self.thumb end
+function methods:SetValue(value)
+    if self.value == value then return end
+    self.value = value
+    if self.kind == "Slider" then self:Run("OnValueChanged", value) end
+end
 function methods:GetValue() return self.value end
 function methods:SetRotation(rotation) self.rotation = rotation end
 function methods:SetTexCoord(left, right, top, bottom) self.textureCoordinates = {left, right, top, bottom} end
@@ -148,10 +172,14 @@ function methods:SetAtlas(atlas, useAtlasSize)
     if useAtlasSize then self.width, self.height = 16, 16 end
 end
 function methods:SetNormalTexture(texture) self.texture = texture end
-function methods:SetPushedTexture(texture) self.pushedTexture = texture end
+function methods:SetPushedTexture(texture)
+    self.pushedTexture = texture
+    if type(texture) == "table" then texture:Hide() end
+end
 function methods:SetClipsChildren(enabled) self.clipsChildren = enabled end
 function methods:SetHitRectInsets(left, right, top, bottom) self.hitInsets = {left, right, top, bottom} end
 function methods:SetScale(scale) self.scale = scale end
+function methods:GetScale() return self.scale or 1 end
 function methods:SetScrollChild(child) self.scrollChild = child end
 function methods:SetVerticalScroll(value) self.verticalScroll = value end
 function methods:CreateLine(name) return Widget("Line", name, self) end
@@ -160,6 +188,7 @@ function methods:SetColorTexture(...) self.lineColor = {...} end
 function methods:SetStartPoint(anchor, relative, x, y) self.startPoint = {relative.identifier, x, y} end
 function methods:SetEndPoint(anchor, relative, x, y) self.endPoint = {relative.identifier, x, y} end
 function methods:RegisterEvent(event) self.events = self.events or {}; self.events[event] = true end
+function methods:IsEnabled() return self.enabled end
 function methods:Click(button)
     if not self.enabled then return end
     if self.kind == "CheckButton" then self.checked = not self.checked end
@@ -170,6 +199,9 @@ for _, method in ipairs({"SetHighlightTexture", "SetFrameStrata", "SetClampedToS
 UIParent = CreateFrame("Frame", "UIParent"); UIParent:SetSize(1440, 900)
 Minimap = CreateFrame("Frame", "Minimap", UIParent); Minimap:SetSize(140, 140)
 Minimap:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -24, -24)
+function Minimap:GetEffectiveScale() return 0.8 end
+function Minimap:GetCenter() return 1346, 806 end
+function GetCursorPosition() return harness.cursorX, harness.cursorY end
 GameTooltip = CreateFrame("Frame", "GameTooltip", UIParent); GameTooltip:Hide()
 function GameTooltip:SetOwner(frame) self.owner = frame end
 function GameTooltip:IsOwned(frame) return self.owner == frame end
@@ -202,12 +234,21 @@ function GetMoneyString(copper)
     return table.concat(parts, " ")
 end
 function InCombatLockdown() return harness.combat end
+function UnitGUID(unit)
+    if unit == "npc" then return harness.auctioneerGUID end
+end
 function UnitCastingInfo()
     if not harness.casting then return nil end
     return "Craft", "Craft", 136249, (harness.castStart or harness.now) * 1000, (harness.castEnd or harness.now + 3) * 1000, true, "simulation-cast", false, harness.castSpellID
 end
 function UnitChannelInfo() return nil end
 C_Timer = {After = function(delay, callback) table.insert(harness.timers, {at = harness.now + delay, callback = callback}) end}
+function C_Timer.NewTimer(delay, callback)
+    local timer = {}
+    function timer:Cancel() self.cancelled = true end
+    C_Timer.After(delay, function() if not timer.cancelled then callback() end end)
+    return timer
+end
 C_AddOns = {LoadAddOn = function(name)
     if name == "Blizzard_Professions" and not ProfessionsFrame then
         ProfessionsFrame = CreateFrame("Frame", "ProfessionsFrame", UIParent)
@@ -249,13 +290,24 @@ function harness.ResumeAfter(seconds)
     end
 end
 function harness.Event(event, ...)
-    local unit, _, spellID = ...
+    local unit, castGUID, spellID = ...
     if event == "UNIT_SPELLCAST_START" and unit == "player" then
+        harness.castGUID = castGUID
         harness.castStart, harness.castEnd, harness.castSpellID = harness.now, harness.now + (harness.castDuration or 3), spellID
+    elseif unit == "player" and harness.castGUID == castGUID and (event == "UNIT_SPELLCAST_SUCCEEDED" or event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED") then
+        harness.castGUID = nil
     end
     local listeners = {}
     for _, frame in ipairs(harness.frames) do if frame.events and frame.events[event] then table.insert(listeners, frame) end end
     for _, frame in ipairs(listeners) do frame:Run("OnEvent", event, ...) end
+end
+function harness.StartCast(recipeID)
+    harness.castNumber = (harness.castNumber or 0) + 1
+    harness.Event("UNIT_SPELLCAST_START", "player", "simulation-cast-" .. harness.castNumber, recipeID)
+end
+function harness.CompleteCraft(recipeID)
+    if not harness.castGUID then harness.StartCast(recipeID) end
+    harness.Event("UNIT_SPELLCAST_SUCCEEDED", "player", harness.castGUID, recipeID)
 end
 function harness.Check(name, condition, detail)
     table.insert(harness.checks, {name = name, passed = not not condition, detail = detail or ""})
@@ -271,7 +323,8 @@ function harness.Snapshot(name)
                 shadowColor = frame.shadowColor, shadowOffset = frame.shadowOffset,
                 borderColor = frame.borderColor, texture = frame.texture, textureCoordinates = frame.textureCoordinates, rotation = frame.rotation,
                 statusBarTexture = frame.statusBarTexture, statusBarColor = frame.statusBarColor,
-                minimum = frame.minimum, maximum = frame.maximum, value = frame.kind == "StatusBar" and frame.value or nil,
+                minimum = frame.minimum, maximum = frame.maximum, value = (frame.kind == "StatusBar" or frame.kind == "Slider") and frame.value or nil,
+                orientation = frame.orientation, thumbHeight = frame.thumb and frame.thumb:GetHeight(), thumbWidth = frame.thumb and frame.thumb:GetWidth(),
                 atlas = frame.atlas, justify = frame.justify, wrap = frame.wrap, alpha = frame.alpha,
                 template = frame.template, backdrop = frame.backdrop, checked = frame.checked, lineColor = frame.lineColor, startPoint = frame.startPoint, endPoint = frame.endPoint, thickness = frame.thickness})
         end
@@ -375,7 +428,7 @@ C_TradeSkillUI = {
         if harness.silentCraft then return end
         harness.casting = true
         harness.Event("TRADE_SKILL_CRAFT_BEGIN", id)
-        harness.Event("UNIT_SPELLCAST_START", "player", "simulation-cast", id)
+        harness.StartCast(id)
     end,
 }
 Auctionator = {API = {v1 = {
