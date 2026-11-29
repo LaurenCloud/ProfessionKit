@@ -2,7 +2,7 @@
 ## Title: ProfessionKit
 ## Notes: A professions window with recipe rankings, material prices and batch crafting.
 ## Author: Lauren
-## Version: 0.6.0
+## Version: 0.6.1
 ## X-License: MIT
 ## SavedVariables: ProfessionKitDB
 ## SavedVariablesPerCharacter: ProfessionKitRecipeBook

@@ -1143,8 +1143,13 @@ local function LedgerRowLayout(recipe, sort, measureWidth)
         layout.noSkillUp = recipe.canSkillUp == false or recipe.skillRoom == 0 or recipe.difficulty == 3
         if recipe.canSkillUp and not layout.noSkillUp then layout.atlas = skillAtlases[recipe.difficulty] end
         layout.count = "[" .. recipe.available .. "]"
-    elseif recipe.requiredSkill then
-        layout.requirement = "Requires skill " .. recipe.requiredSkill
+    else
+        if recipe.requiredSkill then layout.requirement = "Requires skill " .. recipe.requiredSkill end
+        local merchantPrice = addon.RecipeSources.MerchantFavorPrice(addon.RecipeSources.Entry(recipe.professionID, recipe.id))
+        if merchantPrice then
+            local separator = layout.requirement ~= "" and "   " or ""
+            layout.requirement = layout.requirement .. separator .. "|cffffd100Costs " .. merchantPrice .. "|r"
+        end
     end
     if recipe.available == 0 and sort == "skill" then
         layout.value = ""

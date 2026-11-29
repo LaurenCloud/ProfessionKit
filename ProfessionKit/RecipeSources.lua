@@ -114,6 +114,21 @@ end
 local methodNames = {trainer = "Profession trainer", vendor = "Vendor", quest = "Quest reward", drop = "Drop",
     crafted = "Crafted", discovery = "Discovered while crafting", world_object = "World object"}
 
+local merchantFavorCurrencyID = 3402
+local merchantFavorIcon
+
+function Sources.MerchantFavorPrice(entry)
+    if not entry or not entry.merchantFavor then return nil end
+    if not merchantFavorIcon and C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo then
+        local currency = C_CurrencyInfo.GetCurrencyInfo(merchantFavorCurrencyID)
+        if currency and currency.iconFileID and currency.iconFileID > 0 then merchantFavorIcon = currency.iconFileID end
+    end
+    local texture = merchantFavorIcon or "Interface\\Icons\\Racial_Dwarf_FindTreasure"
+    return "|T" .. texture .. ":14:14|t " .. entry.merchantFavor .. " Merchant's Favor"
+end
+
+local commerceFaction = {[2586] = "Alliance", [2587] = "Horde"}
+
 function Sources.Describe(recipe, professionName)
     local entry = Sources.Entry(recipe.professionID, recipe.id) or {}
     local rows, added = {}, {}
@@ -143,6 +158,8 @@ function Sources.Describe(recipe, professionName)
     end
     local dropOnly = dropped and #entry.source == 1 and not entry.autoLearned
     local heading = dropOnly and "Recipe drop" or "Where to learn"
+    local merchantPrice = Sources.MerchantFavorPrice(entry)
+    if merchantPrice then heading = "Recipe costs " .. merchantPrice end
     local nativeMethod = recipe.nativeSourceType and _G["BATTLE_PET_SOURCE_" .. recipe.nativeSourceType]
     local query, mapLabel, itemName
     if entry.teach then
@@ -182,9 +199,15 @@ function Sources.Describe(recipe, professionName)
                 local zone = zoneID and zoneID > 0 and C_Map and C_Map.GetAreaInfo(zoneID)
                 if name or zone or isQuest then
                     local label = name or (isQuest and ("Quest #" .. id) or "Vendor")
-                    Add(isQuest and "Quest" or "Sold by", label .. (zone and (", " .. zone) or ""))
+                    local sourceLabel = isQuest and "Quest" or "Sold by"
+                    if merchantPrice and not isQuest and location.faction then sourceLabel = location.faction .. " vendor" end
+                    Add(sourceLabel, label .. (zone and (", " .. zone) or ""))
                     detailedMethods[isQuest and "quest" or "vendor"] = true
-                    if not query then query = isQuest and ("quest #" .. id) or name end
+                    if merchantPrice and not isQuest and name then
+                        query, mapLabel = name, "Find vendor on map"
+                    elseif not query then
+                        query = isQuest and ("quest #" .. id) or name
+                    end
                 end
             end
         end
@@ -196,18 +219,23 @@ function Sources.Describe(recipe, professionName)
     if #methods > 0 then Add(#rows > 0 and "Also from" or "Source", table.concat(methods, " / ")) end
     if entry.autoLearned then Add("Source", "Learned automatically") end
     if #rows == 0 and not dropOnly then Add("Source", sourceText or nativeMethod or "No acquisition source recorded.") end
-    if sourceText then Add("Details", sourceText) end
-    if entry.skill then Add("Skill", professionName .. " " .. entry.skill) end
-    if entry.side and entry.side ~= faction then Add("Faction", entry.side) end
     if entry.reputation then
         local standings = {}
         for index = 1, #entry.reputation, 3 do
-            local factionInfo = C_Reputation and C_Reputation.GetFactionDataByID(entry.reputation[index])
-            local standing = _G["FACTION_STANDING_LABEL" .. entry.reputation[index + 1]]
-            standings[#standings + 1] = (factionInfo and factionInfo.name or entry.reputation[index + 2]) .. (standing and (" (" .. standing .. ")") or "")
+            local factionID, rank = entry.reputation[index], entry.reputation[index + 1]
+            if not faction or not commerceFaction[factionID] or commerceFaction[factionID] == faction then
+                local factionInfo = C_Reputation and C_Reputation.GetFactionDataByID(factionID)
+                local standing = _G["FACTION_STANDING_LABEL" .. rank] or ("Rank " .. rank)
+                standings[#standings + 1] = standing .. " with " .. (factionInfo and factionInfo.name or entry.reputation[index + 2])
+            end
         end
-        Add("Reputation", table.concat(standings, " or "))
+        Add(merchantPrice and "Vendor rep" or "Reputation", table.concat(standings, " or "))
+    elseif merchantPrice then
+        Add("Vendor rep", "No rank listed")
     end
+    if entry.skill then Add("Skill to learn", professionName .. " " .. entry.skill) end
+    if entry.side and entry.side ~= faction then Add("Faction", entry.side) end
+    if sourceText then Add("Details", sourceText) end
     if itemName then
         Add("Learn from", itemName)
         if not entry.bound then Add("Recipe on AH", addon.Model.Money(addon.Client.AuctionPrice(entry.teach), "?")) end

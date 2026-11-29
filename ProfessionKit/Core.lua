@@ -1,6 +1,6 @@
 local addonName, addon = ...
 local Client, UI, Model = addon.Client, addon.UI, addon.Model
-addon.version = "0.6.0"
+addon.version = "0.6.1"
 addon.state = { recipes = {}, query = "", sort = "skill", showUnlearned = false, loading = false, crafting = false }
 local state = addon.state
 local events = CreateFrame("Frame")

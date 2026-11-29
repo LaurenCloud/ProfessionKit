@@ -9,9 +9,12 @@ local function SourceValue(label)
 end
 local nativeSpellInfo = C_Spell.GetSpellInfo
 local names = {[3304] = "Smelt Tin", [2389] = "Red Linen Robe", [6686] = "Red Linen Bag",
-    [1229504] = "Faction Banner", [1263425] = "Other faction banner"}
+    [1229504] = "Faction Banner", [1263425] = "Other faction banner",
+    [1266905] = "SAF-T Dynamite", [1317959] = "Satchel of Iron Grenades"}
 Enum.SpellBookSpellBank = {Player = 0}
-UnitFactionGroup = function() return "Horde" end
+local playerFaction = "Horde"
+UnitFactionGroup = function() return playerFaction end
+FACTION_STANDING_LABEL5 = "Friendly"
 C_SpellBook = {IsSpellKnown = function(id) return harness.recipes[id] and harness.recipes[id].info.learned == true end}
 C_Spell.GetSpellInfo = function(id)
     if names[id] then return {name = names[id], iconID = 136249, castTime = 3000} end
@@ -21,9 +24,10 @@ local mapSearches = {}
 SlashCmdList.MAPSEEK = function(query) mapSearches[#mapSearches + 1] = query end
 local recipeSourceText = {[3304] = "Visit a mining trainer.", [900001] = "Read the inscription beside the forge."}
 C_TradeSkillUI.GetRecipeSourceText = function(id) return recipeSourceText[id] end
-C_Map = {GetAreaInfo = function(id) return ({[1638] = "Thunder Bluff", [14] = "Durotar", [130] = "Silverpine Forest"})[id] end}
+C_Map = {GetAreaInfo = function(id) return ({[1638] = "Thunder Bluff", [14] = "Durotar", [130] = "Silverpine Forest", [17] = "The Barrens", [44] = "Redridge Mountains"})[id] end}
 LibQuestieDB = {
-    Npc = {Get = function(id, field) return field == "name" and ({[3005] = "Mahu", [3556] = "Andrew Hilbert", [42] = "Fixture dropper", [7800] = "Mekgineer Thermaplugg"})[id] or nil end},
+    Npc = {Get = function(id, field) return field == "name" and ({[3005] = "Mahu", [3556] = "Andrew Hilbert", [42] = "Fixture dropper", [7800] = "Mekgineer Thermaplugg",
+        [248200] = "Fizzlefuse", [256733] = "Fritz Fizzle"})[id] or nil end},
     Item = {Get = function(id, field) if field == "npcDrops" then return ({[2598] = {42}, [4411] = {7800}})[id] end end},
 }
 harness.Item(2598, "Pattern: Red Linen Robe", 0, 0)
@@ -127,6 +131,8 @@ harness.Check("Learning a pinned recipe restores craft controls, icon and quanti
     and UI.selectedRecipe.learned and UI.create.enabled and not UI.sourceScroll:IsShown() and UI.rows[1].section == "Pinned" and not UI.recipeButtons[1].icon.desaturated
     and not UI.recipeButtons[1].requiredSkill:IsShown())
 harness.professions[3] = {name = "Engineering", id = 202, rank = 125, maximum = 150}
+harness.Item(264202, "Schematic: SAF-T Dynamite", 125, 0)
+harness.Item(260792, "SAF-T Dynamite", 75, 0, 1000)
 harness.Item(4411, "Schematic: Flame Deflector", 0, 0, 250000)
 harness.Item(4376, "Flame Deflector", 200, 0, 15000)
 harness.Recipe(3944, 202, "Flame Deflector", 4376, 2, 175, 1, {}, 3)
@@ -135,9 +141,32 @@ addon.Open(202); harness.Advance(1)
 UI.search:SetText("Flame Deflector")
 harness.Check("Flame Deflector leads with its dropper and separates the required skill and schematic price",
     UI.sourceHeading:GetText() == "Recipe drop" and UI.sourceRows[1].label:GetText() == "Drops from" and SourceValue("Drops from") == dropIcon .. "Mekgineer Thermaplugg"
-    and SourceValue("Skill") == "Engineering 125" and SourceValue("Learn from") == "Schematic: Flame Deflector"
+    and SourceValue("Skill to learn") == "Engineering 125" and SourceValue("Learn from") == "Schematic: Flame Deflector"
     and SourceValue("Recipe on AH") == addon.Model.Money(250000) and not SourceValue("Source") and UI.outputRow.auction:GetText() == addon.Model.Money(15000))
 harness.Snapshot("unlearned-flame-deflector")
+UI.search:SetText("SAF-T Dynamite")
+local fallbackFavorPrice = "|TInterface\\Icons\\Racial_Dwarf_FindTreasure:14:14|t 45 Merchant's Favor"
+harness.Check("The recipe list and detail use the Merchant's Favor texture when currency data is unavailable",
+    UI.recipeButtons[1].requiredSkill:GetText():find(fallbackFavorPrice, 1, true) and UI.sourceHeading:GetText() == "Recipe costs " .. fallbackFavorPrice)
+C_CurrencyInfo = {GetCurrencyInfo = function(id) if id == 3402 then return {iconFileID = 135725} end end}
+addon.Refresh()
+local nativeFavorIcon = "|T135725:14:14|t "
+harness.Check("SAF-T Dynamite shows its Favor price in the list and heading, apart from Engineering skill and output sale value",
+    UI.recipeButtons[1].requiredSkill:GetText():find(nativeFavorIcon .. "45 Merchant's Favor", 1, true) and UI.sourceHeading:GetText() == "Recipe costs " .. nativeFavorIcon .. "45 Merchant's Favor"
+    and SourceValue("Vendor rep") == "No rank listed" and SourceValue("Skill to learn") == "Engineering 25"
+    and SourceValue("Horde vendor") == "Fizzlefuse, The Barrens" and UI.mapQuery == "Fizzlefuse" and UI.outputRow.vendor:GetText() == addon.Model.Money(75))
+harness.Snapshot("unlearned-merchant-favor")
+playerFaction = "Alliance"
+addon.Refresh()
+harness.Check("The Alliance purchase identifies Fritz Fizzle and maps the displayed vendor", SourceValue("Alliance vendor") == "Fritz Fizzle, Redridge Mountains"
+    and not SourceValue("Horde vendor") and UI.mapQuery == "Fritz Fizzle" and UI.sourceMap.label:GetText() == "Find vendor on map")
+UI.skillSlider:SetValue(#UI.skillSlider.stops + 1)
+UI.search:SetText("Satchel of Iron Grenades")
+harness.Check("A rank-gated purchase shows its higher Favor price and Alliance standing", UI.sourceHeading:GetText() == "Recipe costs " .. nativeFavorIcon .. "180 Merchant's Favor"
+    and SourceValue("Vendor rep") == "Friendly with Azeroth Commerce Authority")
+playerFaction = "Horde"
+addon.Refresh()
+harness.Check("Horde sees the matching supply faction for a rank-gated purchase", SourceValue("Vendor rep") == "Friendly with Durotar Supply and Logistics")
 addon.Open(197); harness.Advance(1)
 UI.skillSlider:SetValue(#UI.skillSlider.stops + 1)
 UI.search:SetText("Red Linen Bag")
