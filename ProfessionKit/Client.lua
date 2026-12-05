@@ -185,9 +185,11 @@ function Client.Cooldown(recipeID)
 end
 
 function Client.SetRecipeSkill(recipe, info, profession)
-    recipe.difficulty = info.relativeDifficulty or 3
+    recipe.difficulty = info.relativeDifficulty
     recipe.canSkillUp = info.canSkillUp == true
     recipe.skillUps = math.max(1, info.numSkillUps or 1)
+    recipe.skillRank = profession and profession.skillLevel
+    recipe.graySkill = info.maxTrivialLevel
     recipe.skillRoom = profession and profession.maxSkillLevel and profession.skillLevel and math.max(0, profession.maxSkillLevel - profession.skillLevel) or nil
     if profession and profession.skillLevel and info.maxTrivialLevel and info.maxTrivialLevel > 0 then
         recipe.skillRoom = math.min(recipe.skillRoom or math.huge, math.max(0, info.maxTrivialLevel - profession.skillLevel))
@@ -339,6 +341,7 @@ function Client.Read(professionID, previousRows)
                 -- fields out of the saved book and update the native skill information.
                 entry.difficulty, entry.canSkillUp = recipe.difficulty, recipe.canSkillUp
                 entry.skillRoom, entry.skillUps = recipe.skillRoom, recipe.skillUps
+                entry.skillRank, entry.graySkill = recipe.skillRank, recipe.graySkill
             else
                 entry = {}
                 for key, value in pairs(recipe) do
@@ -359,7 +362,17 @@ end
 function Client.Browse(professionID)
     local saved = ProfessionKitRecipeBook[professionID]
     if saved then
+        local profession = Client.ProfessionSkill(professionID)
         for _, recipe in ipairs(saved) do
+            if profession and recipe.skillRank ~= profession.skillLevel then
+                local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipe.id)
+                if ok and info and info.canSkillUp ~= nil then
+                    Client.SetRecipeSkill(recipe, info, profession)
+                elseif recipe.skillRank then
+                    -- The stored difficulty belongs to a different rank. Wait for a fresh native reading.
+                    recipe.skillRank, recipe.difficulty, recipe.canSkillUp = nil, nil, nil
+                end
+            end
             if recipe.knownReagents == nil then
                 local ok, schematic = pcall(C_TradeSkillUI.GetRecipeSchematic, recipe.id, false)
                 if ok and schematic and schematic.reagentSlotSchematics then
@@ -376,8 +389,8 @@ function Client.Browse(professionID)
             if recipe.learned then RefreshReagentValues(recipe) end
             if recipe.learned and recipe.outputID and not recipe.isEnchant and not recipe.bound then
                 recipe.auction, recipe.age = Client.AuctionPrice(recipe.outputID)
-                if recipe.outputMin then Model.PriceRecipe(recipe) end
             end
+            if recipe.learned and recipe.outputMin then Model.PriceRecipe(recipe) end
         end
         return saved
     end

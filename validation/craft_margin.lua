@@ -23,16 +23,20 @@ UI.quantity:SetText("3")
 local bronze = UI.selectedRecipe
 harness.Check("Bronze shows a per-craft margin on its tile and missing reagents for three crafts in details",
     bronze.marginPerCraft == 89 and bronze.purchasesPerCraft == 130
-    and ButtonFor(2659).rankValue:GetText() == money(89) and not UI.batchTotals:IsShown()
+    and ButtonFor(2659).rankValue:GetText() == money(89) .. " w/ bag mats"
+    and ButtonFor(2659).rankDetail:IsShown() and ButtonFor(2659).rankDetail:GetText() == money(21) .. " w/ AH mats" and not UI.batchTotals:IsShown()
     and UI.materialRows[1].buyCount:GetText() == "Buy 1" and UI.materialRows[2].buyCount:GetText() == "Buy 3"
     and UI.materialRows[1].name:GetText():find("2/3", 1, true) and not UI.create.enabled)
 harness.Check("Margin sort compares zero-quantity recipes by their cash margin", UI.rows[2].id == 2659 and UI.rows[3].id == 3304
     and ButtonFor(2659).rankValue:GetText():find(money(89), 1, true))
+harness.Check("Owning other recipes' reagents leaves only the w/ AH mats line on Tin", ButtonFor(3304).rankValue:GetText() == ""
+    and ButtonFor(3304).rankDetail:IsShown() and ButtonFor(3304).rankDetail:GetText() == money(29) .. " w/ AH mats")
 harness.Snapshot("smelting-margin")
 harness.inventory[2771] = 1
 RefreshBags()
 harness.Check("One Tin craft outranks three Copper crafts by per-craft margin, with no purchase cost for owned reagents",
-    UI.rows[1].id == 3304 and UI.rows[1].rankValue == 124 and ButtonFor(2657).rankValue:GetText() == money(65)
+    UI.rows[1].id == 3304 and UI.rows[1].rankValue == 124 and ButtonFor(3304).rankValue:GetText() == money(124) .. " w/ bag mats"
+    and ButtonFor(2657).rankValue:GetText() == money(65) .. " w/ bag mats" and ButtonFor(2657).rankDetail:GetText() == "? w/ AH mats"
     and ButtonFor(2657).recipe.available == 3 and ButtonFor(2657).recipe.purchasesPerCraft == 0)
 harness.prices[2841] = 200
 RefreshBags()
@@ -45,7 +49,7 @@ RefreshBags()
 harness.Check("Negative cash margin is visible with its sign", ButtonFor(2659).recipe.marginPerCraft == -92 and ButtonFor(2659).rankValue:GetText():find(money(-92), 1, true))
 harness.prices[3576] = nil
 RefreshBags()
-harness.Check("A missing quote for an unowned reagent produces an unknown margin", UI.selectedRecipe.marginPerCraft == nil and ButtonFor(2659).rankValue:GetText() == "?")
+harness.Check("A missing quote for an unowned reagent produces an unknown margin", UI.selectedRecipe.marginPerCraft == nil and ButtonFor(2659).rankValue:GetText() == "? w/ bag mats" and ButtonFor(2659).rankDetail:GetText() == "? w/ AH mats")
 harness.inventory[3576] = 3
 RefreshBags()
 harness.Check("Adding the unpriced material to bags restores the estimate immediately", UI.selectedRecipe.marginPerCraft == 38 and UI.selectedRecipe.purchasesPerCraft == 0)
@@ -84,13 +88,14 @@ harness.inventory[2840] = 3
 harness.prices[3576] = 130
 RefreshBags()
 harness.Check("With all materials owned the tile margin shows sale proceeds and the output row shows gross value",
-    UI.selectedRecipe.marginPerCraft == 219 and ButtonFor(2659).rankValue:GetText() == money(219)
+    UI.selectedRecipe.marginPerCraft == 219 and ButtonFor(2659).rankValue:GetText() == money(219) .. " w/ bag mats"
+    and ButtonFor(2659).rankDetail:GetText() == money(-115) .. " w/ AH mats"
     and UI.outputRow.auction:GetText() == money(230))
 harness.recipes[2659].schematic.reagentSlotSchematics = {}
 addon.Refresh()
 harness.Check("An unlearned schematic with a priced product and empty inputs shows unknown purchases and margin",
     UI.selectedRecipe.auctionTotal == 230 and UI.selectedRecipe.purchasesPerCraft == nil and UI.selectedRecipe.marginPerCraft == nil
-    and ButtonFor(2659).rankValue:GetText() == "?")
+    and ButtonFor(2659).rankValue:GetText() == "" and ButtonFor(2659).rankDetail:GetText() == "? w/ AH mats")
 harness.recipes[2659].schematic = nil
 addon.Refresh()
 harness.Check("An unlearned catalog product without a schematic keeps unknown costs", UI.selectedRecipe.auctionTotal == 230

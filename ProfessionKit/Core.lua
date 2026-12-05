@@ -1,6 +1,6 @@
 local addonName, addon = ...
 local Client, UI, Model = addon.Client, addon.UI, addon.Model
-addon.version = "0.6.1"
+addon.version = "0.7.0"
 addon.state = { recipes = {}, query = "", sort = "skill", showUnlearned = false, loading = false, crafting = false }
 local state = addon.state
 local events = CreateFrame("Frame")
@@ -126,7 +126,7 @@ function addon.Refresh(reasons)
                 for _, recipe in ipairs(UI.rows) do
                     if previous and recipe.id == previous.id then displacedAfter = RankingInputs(recipe); break end
                 end
-                changes[#changes + 1] = {timestamp = time(), professionID = state.professionID, sort = state.sort,
+                changes[#changes + 1] = {timestamp = time(), professionID = state.professionID, sort = UI.activeSort,
                     reasons = reasons or {direct = true}, row = index, previous = previous and previous.name, current = current and current.name,
                     displacedBefore = previous and previousInputs[previous.id], displacedAfter = displacedAfter,
                     incomingBefore = current and previousInputs[current.id], incomingAfter = RankingInputs(current)}
@@ -426,7 +426,12 @@ function addon.Craft(all)
     -- hardware click. Keep this action outside pcall/xpcall and timer callbacks.
     -- Client rejection is reported through events, not a Lua return value.
     if recipe.isEnchant then
+        request.checkEnchantReplacement = not addon.Targets.ConfirmationVisible()
         C_TradeSkillUI.CraftEnchant(recipe.id, 1, nil, target.location)
+        request.checkEnchantReplacement = false
+        if state.craftRequest == request and not request.started then
+            addon.Targets.ConfirmIdenticalEnchant(request)
+        end
     else
         C_TradeSkillUI.CraftRecipe(recipe.id, count)
     end
@@ -621,6 +626,20 @@ events:SetScript("OnEvent", function(_, event, firstArgument, secondArgument, th
     if not initialized then return end
     if event == "PLAYER_LOGOUT" then
         ProfessionKitDB.sort = state.sort
+    elseif event == "REPLACE_TRADESKILL_ENCHANT" or event == "REPLACE_ENCHANT" then
+        local request = state.craftRequest
+        if request and request.checkEnchantReplacement then
+            -- These synchronous events carry names but no item or recipe identity.
+            -- Only attribute one to the CraftEnchant call currently on the click stack.
+            if request.sawEnchantReplacement then request.identicalEnchantDialog = nil
+            elseif not (issecretvalue and (issecretvalue(firstArgument) or issecretvalue(secondArgument)))
+                and type(firstArgument) == "string" and firstArgument ~= "" and firstArgument == secondArgument then
+                request.identicalEnchantDialog = event
+            end
+            request.sawEnchantReplacement = true
+        elseif request and request.isEnchant then
+            addon.Diagnostics.Record("manual-enchant-confirmation", {dialog = event, recipeID = request.recipeID})
+        end
     elseif event == "TRADE_SKILL_SHOW" then
         addon.cancelledPendingOpen = false
         if ShouldReplaceNative() then ScheduleAdoption() end
@@ -659,6 +678,8 @@ events:SetScript("OnEvent", function(_, event, firstArgument, secondArgument, th
             QueueRefresh()
         end
     elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        if state.craftRequest and state.craftRequest.identicalEnchantDialog and addon.Targets.ConfirmationVisible()
+            and type(secondArgument) == "string" and (secondArgument:find("ReplaceTradeskillEnchant", 1, true) or secondArgument:find("ReplaceEnchant", 1, true)) then return end
         if state.craftRequest and firstArgument == addonName then FinishCraft("WoW blocked crafting. Use Vanilla professions.") end
     elseif event == "UI_ERROR_MESSAGE" then
         if type(secondArgument) ~= "string" or (issecretvalue and issecretvalue(secondArgument)) or secondArgument == "" then return end
@@ -675,6 +696,8 @@ events:SetScript("OnEvent", function(_, event, firstArgument, secondArgument, th
     elseif event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
         Client.RecordVendor()
         QueueRefresh(event)
+    elseif event == "UNIT_INVENTORY_CHANGED" then
+        if firstArgument == "player" and Visible() and state.professionID == 333 then UI.RefreshList() end
     elseif event == "ITEM_DATA_LOAD_RESULT" then
         if Client.ItemDataLoaded(firstArgument, secondArgument) then QueueRefresh(event) end
     elseif event == "SPELL_DATA_LOAD_RESULT" then
@@ -690,8 +713,8 @@ end)
 for _, event in ipairs({"ADDON_LOADED", "PLAYER_LOGOUT", "TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE", "TRADE_SKILL_LIST_UPDATE",
     "TRADE_SKILL_DATA_SOURCE_CHANGED", "TRADE_SKILL_DETAILS_UPDATE", "TRADE_SKILL_NAME_UPDATE", "TRADE_SKILL_CRAFT_BEGIN",
     "TRADE_SKILL_ITEM_CRAFTED_RESULT", "UPDATE_TRADESKILL_CAST_STOPPED", "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
-    "UI_ERROR_MESSAGE", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
-    "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED",
+    "UI_ERROR_MESSAGE", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN", "REPLACE_TRADESKILL_ENCHANT", "REPLACE_ENCHANT",
+    "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "UNIT_INVENTORY_CHANGED",
     "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED", "SPELLS_CHANGED", "SPELL_DATA_LOAD_RESULT", "ITEM_DATA_LOAD_RESULT", "MERCHANT_SHOW", "MERCHANT_UPDATE", "AUCTION_HOUSE_CLOSED",
     "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED"}) do events:RegisterEvent(event) end
 
@@ -728,7 +751,7 @@ SlashCmdList.PROFESSIONKIT = function(command)
             timestamp = time(), version = addon.version, selectedProfessionID = state.professionID,
             liveProfessionID = current and current.professionID, loading = state.loading,
             recipeCount = #state.recipes, matchingRecipes = #(UI.rows or {}), selectedRecipe = state.selected, crafting = state.crafting,
-            sort = state.sort, showUnlearned = state.showUnlearned, windowSamples = addon.Diagnostics.Snapshot(addon.Diagnostics.windowSamples),
+            sort = UI.activeSort, showUnlearned = state.showUnlearned, windowSamples = addon.Diagnostics.Snapshot(addon.Diagnostics.windowSamples),
             auctionator = Auctionator and Auctionator.API ~= nil or false, recipes = {}, refresh = addon.Diagnostics.Snapshot(refreshStats),
         }
         local reported = {}

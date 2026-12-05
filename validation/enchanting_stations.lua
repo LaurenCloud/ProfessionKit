@@ -6,6 +6,12 @@ Enum.TradeskillRecipeType = {Item = 1, Salvage = 2, Enchant = 3, Gathering = 4}
 Enum.RecipeRequirementType = {SpellFocus = 0, Totem = 1, Area = 2}
 Enum.Profession = {Mining = 2, Blacksmithing = 3, Cooking = 4, Engineering = 5}
 local instances, eligible = {}, {}
+local wornLinks = {[9] = "|cffaaaaaa|Hitem:11102:66:0:0|h[Worn Leather Bracers]|h|r"}
+function GetInventoryItemLink(unit, slot) return unit == "player" and wornLinks[slot] end
+C_Item.GetItemInfoInstant = function(link)
+    if link:find("item:2092:") then return 2092, "Weapon", "Dagger", "INVTYPE_WEAPON" end
+    if link:find("item:2362:") then return 2362, "Armor", "Shield", "INVTYPE_SHIELD" end
+end
 local function Location(bagID, slotIndex, equipmentSlot)
     local location = {bagID = bagID, slotIndex = slotIndex, equipmentSlot = equipmentSlot}
     function location:IsBagAndSlot() return self.bagID ~= nil end
@@ -27,18 +33,27 @@ C_Item.IsLocked = function(location) return location.locked == true end
 C_Cursor = {GetCursorItem = function() return harness.cursor end}
 function ClearCursor() harness.cursor = nil end
 function OpenAllBags() harness.bagsOpen = true end
-function StaticPopup_Visible(name) return harness.confirmEnchant and name == "REPLACE_TRADESKILL_ENCHANT" and 1 or nil end
+local replacementDialog = "REPLACE_TRADESKILL_ENCHANT"
+local existingEnchant, replacementEnchant = "Stamina +1", "Stamina +2"
+function StaticPopup_Visible(name) return harness.confirmEnchant and name == replacementDialog and 1 or nil end
 C_TradeSkillUI.GetEnchantItems = function(id) return eligible[id] or {} end
 C_TradeSkillUI.CraftEnchant = function(id, count, reagents, location)
     harness.lastEnchant = {id = id, count = count, location = location, guid = location.guid}
-    if harness.askConfirmation then harness.confirmEnchant = true; return end
+    if harness.askConfirmation then
+        harness.Event(replacementDialog, existingEnchant, replacementEnchant)
+        harness.confirmEnchant = true
+        return
+    end
     harness.casting = true
     harness.StartCast(id)
 end
 local spellCooldowns, spellCharges = {}, {}
 C_Spell.GetSpellCooldown = function(id) return spellCooldowns[id] end
 C_Spell.GetSpellCharges = function(id) return spellCharges[id] end
-C_Spell.GetSpellDescription = function() return "Permanently increases the stamina of a pair of bracers by 3." end
+C_Spell.GetSpellDescription = function(id)
+    local amount = id == 13501 and 4 or 3
+    return "Permanently increases the stamina of a pair of bracers by " .. amount .. "."
+end
 C_TradeSkillUI.GetRecipeCooldown = function(id)
     local recipe = harness.recipes[id]
     return recipe.cooldown, false, recipe.charges, recipe.maximumCharges
@@ -69,9 +84,9 @@ eligible[7457] = {"bag-bracers", "worn-bracers", "same-item-another-stack", "ban
 harness.Event("ADDON_LOADED", "ProfessionKit")
 addon.Open(333); harness.Advance(1)
 harness.Check("Enchant recipe without an output item is supported", UI.selectedRecipe.isEnchant and not UI.selectedRecipe.unsupported)
-UI.recipeButtons[1]:Run("OnEnter")
+UI.recipeButtons[1].iconHover:Run("OnEnter")
 harness.Check("Hovering an equipment enchant opens its native spell tooltip", GameTooltip:IsShown() and GameTooltip.hyperlink == "spell:" .. UI.recipeButtons[1].recipe.id)
-UI.recipeButtons[1]:Run("OnLeave")
+UI.recipeButtons[1].iconHover:Run("OnLeave")
 harness.Check("Enchant details replace sale output with target and real spell effect", UI.targetPanel:IsShown() and not UI.outputRow:IsShown()
     and not UI.vendorHeading:IsShown() and UI.enchantEffect:GetText():find("stamina"))
 harness.Check("Enchant requires an item and hides every batching control", not UI.create.enabled and not UI.createAll:IsShown()
@@ -123,10 +138,22 @@ harness.Check("Locked target is rejected on the actual craft click", harness.las
 instances["worn-bracers"].location.locked = false
 addon.state.craftFailure = nil; UI.Detail(UI.selectedRecipe)
 harness.askConfirmation = true
+local confirmations = {}
+local function Confirm(dialog)
+    confirmations[#confirmations + 1] = dialog
+    assert(dialog == replacementDialog and harness.confirmEnchant)
+    harness.confirmEnchant = false
+    harness.casting = true
+    harness.StartCast(7457)
+end
+C_Item.ReplaceTradeskillEnchant = function() Confirm("REPLACE_TRADESKILL_ENCHANT") end
+C_Item.ReplaceEnchant = function() Confirm("REPLACE_ENCHANT") end
 UI.create:Click()
 harness.Advance(12)
 harness.Check("Overwrite dialog keeps request pending without fake progress", addon.state.craftRequest and not addon.state.craftRequest.started and not UI.craftProgress:IsShown()
-    and UI.craftStatus:GetText():find("Confirm"))
+    and UI.craftStatus:GetText():find("Confirm") and #confirmations == 0)
+harness.Event("REPLACE_TRADESKILL_ENCHANT", "Stamina +2", "Stamina +2")
+harness.Check("A later identical-enchant event cannot accept a pending manual replacement", harness.confirmEnchant and #confirmations == 0)
 harness.confirmEnchant = false
 harness.casting = true
 harness.StartCast(7457)
@@ -135,13 +162,94 @@ Finish()
 UI.create:Click(); harness.Advance(3.1)
 harness.confirmEnchant = false; harness.Advance(6)
 harness.Check("Canceling native overwrite releases controls and names cancellation", not addon.state.crafting and UI.recipeStatus:GetText() == "Enchant canceled.")
+existingEnchant = replacementEnchant
+for _, dialog in ipairs({"REPLACE_TRADESKILL_ENCHANT", "REPLACE_ENCHANT"}) do
+    replacementDialog = dialog
+    local before = #confirmations
+    UI.create:Click()
+    harness.Check("Matching enchant uses the native accept action once for " .. dialog, #confirmations == before + 1 and confirmations[#confirmations] == dialog
+        and not harness.confirmEnchant and addon.state.craftRequest.started and harness.lastEnchant.guid == "worn-bracers")
+    Finish()
+end
+replacementDialog = "TRADE_REPLACE_ENCHANT"
+UI.create:Click()
+harness.Check("Trade replacement still waits for the player even with identical names", harness.confirmEnchant and not addon.state.craftRequest.started and #confirmations == 2)
+Finish()
+replacementDialog = "REPLACE_TRADESKILL_ENCHANT"
+C_Item.ReplaceTradeskillEnchant = function()
+    harness.Event("ADDON_ACTION_BLOCKED", "ProfessionKit", "C_Item.ReplaceTradeskillEnchant()")
+    error("Confirmation blocked")
+end
+UI.create:Click()
+harness.Advance(6)
+harness.Check("Blocked identical-enchant confirmation leaves the native prompt usable", harness.confirmEnchant and addon.state.craftRequest
+    and not addon.state.craftRequest.started and UI.craftStatus:GetText():find("Confirm"))
+Confirm(replacementDialog)
+harness.Check("Manual acceptance after a blocked shortcut starts the same cast", addon.state.craftRequest.started and UI.craftProgress:IsShown())
+Finish()
 harness.askConfirmation = false
 eligible[7457] = {"same-item-another-stack"}
 UI.Detail(UI.selectedRecipe); UI.equipped:Click()
 harness.Check("No eligible equipped gear has an explicit empty state", UI.equippedPicker.empty:IsShown() and not UI.equippedPicker.scroll:IsShown())
 UI.equippedPicker:Hide()
 
+-- Browse different strengths across worn slots, including the same enchant ID on different item types.
+for _, variant in ipairs({
+    {13501, "Enchant Bracer - Lesser Stamina", 25}, {7418, "Enchant Bracer - Inferior Stamina", 1},
+    {7863, "Enchant Boots - Minor Stamina", 2}, {13378, "Enchant Shield - Minor Stamina", 1},
+    {7788, "Enchant Weapon - Minor Striking", 1},
+}) do
+    harness.Recipe(variant[1], 333, variant[2], nil, 1, 150, 1, {{10940, variant[3]}})
+    harness.recipes[variant[1]].schematic.recipeType = 3
+end
+harness.Recipe(7421, 333, "Runed Copper Rod", 10940, 1, 30, 1, {{10940, 1}})
+wornLinks[16], wornLinks[17] = "item:2092:250:0", "item:2362:66:0"
+addon.Refresh()
+local function Row(id)
+    for _, button in ipairs(UI.recipeButtons) do
+        if button.recipe and button.recipe.id == id then return button end
+    end
+end
+harness.Check("By slot opens with stronger bracer enchants first even when short on dust",
+    UI.equipmentSort.selectionActive and not UI.marginSort:IsShown() and not UI.priceSort:IsShown()
+    and UI.rows[1].id == 13501 and UI.rows[1].available == 0 and UI.rows[2].id == 7457 and UI.rows[3].id == 7418
+    and UI.rows[#UI.rows].section == "Other crafts")
+harness.Check("The bracer list shows actual stamina and distinguishes the worn rank",
+    Row(13501).name:GetText() == "Stamina +4" and Row(7457).rankValue:GetText() == "Equipped"
+    and Row(7863).rankValue:GetText() == "" and Row(13501).rankValue:GetText() == "")
+UI.search:SetText("Stamina +3")
+harness.Check("Effect search finds an enchant in each matching slot", #UI.rows == 3 and Row(13378).rankValue:GetText() == "Equipped")
+UI.search:SetText("Weapon")
+harness.Check("Worn weapons match their permanent enchant", #UI.rows == 1 and Row(7788).rankValue:GetText() == "Equipped")
+UI.search:SetText("Bracers")
+Row(13501):Click()
+harness.Check("Selecting an upgrade keeps the current worn enchant marked", Row(13501).selectionStripe:IsShown()
+    and Row(7457).rankValue:GetText() == "Equipped" and not Row(7457).selectionStripe:IsShown())
+wornLinks[9] = "item:11102:254:0"
+harness.Event("UNIT_INVENTORY_CHANGED", "player"); harness.Advance(.2)
+harness.Check("Re-enchanting the same bracers moves the Equipped marker", Row(7457).rankValue:GetText() == "" and Row(13501).rankValue:GetText() == "Equipped")
+wornLinks[9] = nil
+harness.Event("PLAYER_EQUIPMENT_CHANGED", 9); harness.Advance(.5)
+harness.Check("Removing bracers clears only their worn marker", Row(13501).rankValue:GetText() == "")
+wornLinks[9] = "item:11102:66:0"
+UI.search:SetText("")
+UI.RefreshList(true)
+harness.Snapshot("enchanting-by-slot")
+for _, variant in ipairs({{1217189, "Spell Power"}, {1220624, "Greater Spellpower"}}) do
+    harness.Recipe(variant[1], 333, "Enchant Bracer - " .. variant[2], nil, 1, 320, 1, {{10940, 1}})
+    harness.recipes[variant[1]].schematic.recipeType = 3
+end
+UI.search:SetText("spell power")
+addon.Refresh()
+harness.Check("The +16 bracer enchant ranks above +12 despite its lower training requirement",
+    #UI.rows == 2 and UI.rows[1].id == 1220624 and UI.rows[2].id == 1217189)
+UI.search:SetText("")
+UI.skillSort:Click()
+harness.Check("Enchanting retains the leveling view", UI.activeSort == "skill" and UI.skillSort.selectionActive and not UI.marginSort:IsShown())
+UI.equipmentSort:Click()
 addon.Open(186); harness.Advance(1); Select(2657)
+harness.Check("Returning to Mining restores its sort controls", not UI.equipmentSort:IsShown() and UI.marginSort:IsShown()
+    and UI.priceSort:IsShown() and UI.activeSort == addon.state.sort)
 local copper = harness.recipes[2657]
 copper.info.canCreateMultiple = false
 addon.Refresh()

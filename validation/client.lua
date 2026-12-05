@@ -177,6 +177,8 @@ function methods:SetPushedTexture(texture)
     if type(texture) == "table" then texture:Hide() end
 end
 function methods:SetClipsChildren(enabled) self.clipsChildren = enabled end
+function methods:SetMouseMotionEnabled(enabled) self.mouseMotionEnabled = enabled end
+function methods:SetMouseClickEnabled(enabled) self.mouseClickEnabled = enabled end
 function methods:SetHitRectInsets(left, right, top, bottom) self.hitInsets = {left, right, top, bottom} end
 function methods:SetScale(scale) self.scale = scale end
 function methods:GetScale() return self.scale or 1 end

@@ -13,18 +13,21 @@ local windowWidth = navigationWidth + workspaceWidth + padding * 2
 local workspaceTop = 24 + padding
 local compactRecipeListTop = 114
 local recipeListTop = compactRecipeListTop
-local pinButtonTop = 62
+local detailHeaderIconSize = 48
+local detailHeaderTextLeft = padding + detailHeaderIconSize + padding
+local pinButtonTop = padding + detailHeaderIconSize + padding
 local pinButtonHeight = 28
 local materialsHeadingTop = pinButtonTop + pinButtonHeight + padding
 local materialsTop = materialsHeadingTop + 14 + padding
 local defaultMaximumVisibleRecipes = 12
-local recipePadding = 11
+local recipePadding = 9
 local recipeListTopInset = padding
 local recipeTileWidth = recipeListWidth - padding * 2
-local recipeIconSize, craftWheelSize = 22, 30
+local recipeIconSize = 32
+local craftWheelSize = recipeIconSize + 8
 local recipeLineHeight, recipeLineGap = 14, 2
 local recipeLineStride = recipeLineHeight + recipeLineGap
-local ledgerVerticalPadding = 11
+local ledgerVerticalPadding = 8
 local compactRecipeHeight = 2 * ledgerVerticalPadding + recipeIconSize
 local recipeIconLeft = recipePadding + 1
 local recipeTextLeft = recipeIconLeft + recipeIconSize + 5
@@ -36,7 +39,10 @@ local recipeWheelStep = 24
 local recipeScrollBarIdleSeconds, recipeScrollBarFadeSeconds = 2, 0.25
 local recipeSectionHeight = 18 + listRowGap
 local recipeSectionGap = 8
-local materialRowHeight = 22 + padding * 2
+local itemRowIconSize = 32
+local itemRowPadding = 8
+local itemRowTextLeft = itemRowPadding + itemRowIconSize + itemRowPadding
+local materialRowHeight = itemRowIconSize + itemRowPadding * 2
 local materialRowStride = materialRowHeight + listRowGap
 local professionRowHeight = 28 + padding * 2
 local stationBadgeRight = navigationWidth - padding * 3
@@ -56,7 +62,7 @@ local colors = {
     border = {0.56, 0.51, 0.40, 1}, text = {1, 0.97, 0.90},
     muted = {0.74, 0.70, 0.61}, accent = {1, 0.82, 0}, error = {1, 0.35, 0.30},
     white = {1, 1, 1},
-    noSkillUp = {0.65, 0.65, 0.65, 1},
+    skillSymbol = {0.65, 0.65, 0.65, 1},
     trainingCap = {1, 0.55, 0.10},
     materialsAvailable = {0.49, 0.85, 0.47}, materialsMissing = {1, 0.38, 0.32},
 }
@@ -471,10 +477,14 @@ local function CreateRecipeButton(index)
     button.selectionStripe:Hide()
     button.icon = button:CreateTexture(nil, "ARTWORK")
     button.icon:SetSize(recipeIconSize, recipeIconSize)
+    button.iconHover = CreateFrame("Frame", nil, button)
+    button.iconHover:SetAllPoints(button.icon)
+    button.iconHover:SetMouseMotionEnabled(true)
+    button.iconHover:SetMouseClickEnabled(false)
     button.skillIcon = button:CreateTexture(nil, "ARTWORK")
-    button.noSkillUp = Text(button, "–", UI.skillIconWidths[skillAtlases[2]], 0, 0, 12, colors.noSkillUp)
-    button.noSkillUp:SetJustifyH("CENTER")
-    button.noSkillUp:SetWordWrap(false)
+    button.skillSymbol = Text(button, "", UI.skillIconWidths[skillAtlases[2]], 0, 0, 12, colors.skillSymbol)
+    button.skillSymbol:SetJustifyH("CENTER")
+    button.skillSymbol:SetWordWrap(false)
     button.count = Text(button, "", 40, 0, 0, 12)
     button.name = Text(button, "", 250, 0, 0, 12)
     button.requiredSkill = Text(button, "", 100, 0, 0, 11, colors.error)
@@ -482,9 +492,9 @@ local function CreateRecipeButton(index)
     button.rankValue = Text(button, "", 1, 0, 0, 11)
     button.rankValue:SetWordWrap(false)
     button.rankValue:SetJustifyH("RIGHT")
-    button.batchSaleValue = Text(button, "", 1, 0, 0, 11)
-    button.batchSaleValue:SetWordWrap(false)
-    button.batchSaleValue:SetJustifyH("RIGHT")
+    button.rankDetail = Text(button, "", 1, 0, 0, 11)
+    button.rankDetail:SetWordWrap(false)
+    button.rankDetail:SetJustifyH("RIGHT")
     button.count:SetWordWrap(false)
     button.name:SetWordWrap(true)
     button.connector = CreateTabConnector(button, colors.recipeDetail)
@@ -604,16 +614,19 @@ function UI.Build()
     Text(UI.workspace, "Sort", 28, padding, 85, 11, colors.muted)
     local function SortButton(label, sort, width, left)
         return Button(UI.workspace, label, width, 30, left, 76, function()
-            addon.state.sort = sort
+            if addon.state.professionID == 333 then addon.state.enchantingSort = sort
+            else addon.state.sort = sort end
             UI.recipeScrollOffset = 0
             UI.RefreshList()
         end, "row", 12)
     end
     UI.skillSort = SortButton("Skill-ups", "skill", 74, 44)
+    UI.equipmentSort = SortButton("By slot", "equipment", 74, 44)
+    Hint(UI.equipmentSort, "Enchants by equipment slot", "Each slot lists higher training ranks first, with stronger versions of the same stat above weaker ones. Equipped marks an effect on your worn gear.")
     UI.priceSort = SortButton("Sale value", "auction", 80, 122)
     UI.marginSort = SortButton("Margin", "margin", 62, 206)
-    Hint(UI.marginSort, "Margin per craft", "Sale value of one craft's minimum output, less the AH cut and the cost of missing reagents. Assumes a 5% cut, or 15% at a Blackwater auctioneer. Materials in your bags add no purchase cost.")
-    Hint(UI.skillSort, "Estimated skill-ups", "Shows the estimated skill-ups from the batch you can make. Recipes that need materials are ranked by their potential gain from one craft. Estimates use 1 for orange, 0.5 for yellow and 0.2 for green, capped by your trained skill limit and the recipe's gray threshold when known.")
+    Hint(UI.marginSort, "Margin per craft", "The w/ bag mats line appears when you own any required reagent. Recipes rank by the margin after buying shortages. The w/ AH mats line prices every reagent at auction. Both use one craft's minimum output after the AH cut (5%, or 15% at a Blackwater auctioneer).")
+    Hint(UI.skillSort, "Estimated skill-ups", "Each row estimates the skill points from the crafts your bags cover. Select a recipe to see the next difficulty change or trained cap and the estimated materials still needed. Allow about 1 craft per skill-up on orange, 2 on yellow and 5 on green for a single-point recipe. Actual gains vary.")
     Hint(UI.priceSort, "Auction sale value", "Shows the gross auction value of one craft's minimum output. For recipes you can make, also shows the value of the whole batch. Rows rank by batch value when available and by one craft otherwise.")
     BuildSkillSlider()
     UI.list = Panel(UI.workspace, recipeListWidth, 490, padding, recipeListTop, colors.inset)
@@ -630,7 +643,7 @@ function UI.Build()
     BuildRecipeScrollBar()
     UI.recipeButtons = {}
     UI.recipeMeasures, UI.skillIconWidths = {}, {}
-    for _, size in ipairs({11, 12}) do
+    for _, size in ipairs({10, 11, 12}) do
         local measure = Text(UI.list, "", 1, 0, 0, size)
         measure:SetWordWrap(false)
         measure:Hide()
@@ -647,7 +660,7 @@ function UI.Build()
     end
     UI.recipeHeadings = {}
     for _, section in ipairs({"Pinned", "Recipes", "Camping"}) do
-        UI.recipeHeadings[section] = Text(UI.recipeListContent, section, recipeListWidth - padding * 2, padding, padding, 13, colors.accent)
+        UI.recipeHeadings[section] = Text(UI.recipeListContent, section, recipeTileWidth, 0, 0, 13, colors.accent)
     end
     for index = 1, defaultMaximumVisibleRecipes do CreateRecipeButton(index) end
     UI.craftWheel = CreateCraftWheel(UI.list)
@@ -655,11 +668,11 @@ function UI.Build()
     UI.listCount = Text(UI.workspace, "", recipeListWidth, 14, 620, 10, colors.muted)
     UI.detail = Panel(UI.workspace, detailWidth, 366, recipeListWidth + padding * 2, padding, colors.recipeDetail, selectedPanelBackdrop)
     UI.outputIcon = UI.detail:CreateTexture(nil, "ARTWORK")
-    UI.outputIcon:SetSize(38, 38)
-    UI.outputIcon:SetPoint("TOPLEFT", 12, -12)
-    UI.recipeTitle = Text(UI.detail, "Select a recipe", auctionColumn - 62 - padding, 62, 12, 19, colors.accent)
+    UI.outputIcon:SetSize(detailHeaderIconSize, detailHeaderIconSize)
+    UI.outputIcon:SetPoint("TOPLEFT", padding, -padding)
+    UI.recipeTitle = Text(UI.detail, "Select a recipe", auctionColumn - detailHeaderTextLeft - padding, detailHeaderTextLeft, padding, 19, colors.accent)
     UI.recipeTitle:SetWordWrap(false)
-    UI.recipeCategory = Text(UI.detail, "", auctionColumn - 62 - padding, 62, 38, 11, colors.muted)
+    UI.recipeCategory = Text(UI.detail, "", auctionColumn - detailHeaderTextLeft - padding, detailHeaderTextLeft, 38, 11, colors.muted)
     UI.recipeCategory:SetWordWrap(false)
     UI.market = Text(UI.detail, "", detailWidth - auctionColumn - padding, auctionColumn, 14, 11, colors.muted)
     UI.market:SetJustifyH("RIGHT")
@@ -697,6 +710,10 @@ function UI.Build()
     UI.materialContent:SetSize(detailWidth - padding * 2, materialRowHeight)
     UI.materialScroll:SetScrollChild(UI.materialContent)
     UI.materialRows = {}
+    UI.materialNotice = Text(UI.detail, "", detailWidth - 2 * padding, padding, materialsTop, 11, colors.muted)
+    UI.materialNotice:Hide()
+    UI.skillPlan = Text(UI.detail, "", detailWidth - 2 * padding, padding, materialsTop, 12, colors.text)
+    UI.skillPlan:Hide()
     UI.conversionArrow = CreateFrame("Frame", nil, UI.detail)
     UI.conversionArrow:SetSize(36, 36)
     local arrow = UI.conversionArrow:CreateTexture(nil, "ARTWORK")
@@ -719,7 +736,9 @@ function UI.Build()
     UI.batchTotals.vendor = Text(UI.batchTotals, "", auctionColumn - vendorColumn - 4, vendorColumn - padding, 0, 11)
     UI.batchTotals.auction = Text(UI.batchTotals, "", detailWidth - auctionColumn - padding, auctionColumn - padding, 0, 11)
     UI.targetPanel = Panel(UI.detail, detailWidth - padding * 2, 74, padding, 168)
-    UI.targetSlot = Button(UI.targetPanel, "", 46, 46, 8, 8, function(_, mouseButton)
+    local targetSlotSize = detailHeaderIconSize + 8
+    local targetTextLeft = targetSlotSize + 16
+    UI.targetSlot = Button(UI.targetPanel, "", targetSlotSize, targetSlotSize, 8, 8, function(_, mouseButton)
         if InCombatLockdown() then return end
         if mouseButton == "RightButton" then addon.Targets.Clear()
         elseif C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem() then addon.Targets.Drop(UI.selectedRecipe)
@@ -732,11 +751,11 @@ function UI.Build()
         UI.Detail(UI.selectedRecipe)
     end)
     UI.targetIcon = UI.targetSlot:CreateTexture(nil, "ARTWORK")
-    UI.targetIcon:SetSize(38, 38)
+    UI.targetIcon:SetSize(detailHeaderIconSize, detailHeaderIconSize)
     UI.targetIcon:SetPoint("CENTER", UI.targetSlot, "CENTER", 0, 0)
-    UI.targetName = Text(UI.targetPanel, "", detailWidth - 96, 62, 10, 12, colors.text)
+    UI.targetName = Text(UI.targetPanel, "", UI.targetPanel:GetWidth() - targetTextLeft - padding, targetTextLeft, 10, 12, colors.text)
     UI.targetName:SetWordWrap(false)
-    UI.targetHint = Text(UI.targetPanel, "Click slot to open bags.\nDrag an item here.", 196, 62, 32, 10, colors.muted)
+    UI.targetHint = Text(UI.targetPanel, "Click slot to open bags.\nDrag an item here.", 196, targetTextLeft, 32, 10, colors.muted)
     UI.equipped = Button(UI.targetPanel, "Equipped…", 88, 26, detailWidth - padding * 3 - 88, 40, function() UI.ToggleEquippedPicker() end)
     UI.enchantEffect = Text(UI.detail, "", detailWidth - padding * 2, padding, 250, 12, colors.text)
     UI.targetPanel:Hide()
@@ -846,13 +865,13 @@ function UI.MakeItemRow(parent, x, y)
     local row = Panel(parent, detailWidth - padding * 2, materialRowHeight, x, y, colors.inset)
     row:EnableMouse(true)
     row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(22, 22)
-    row.icon:SetPoint("LEFT", padding, 0)
-    row.name = Text(row, "", vendorColumn - 70, 46, padding, 11)
-    row.name:SetWordWrap(false)
+    row.icon:SetSize(itemRowIconSize, itemRowIconSize)
+    row.icon:SetPoint("LEFT", itemRowPadding, 0)
+    row.name = Text(row, "", vendorColumn - padding * 2 - itemRowTextLeft, itemRowTextLeft, padding, 11)
+    row.name:SetWordWrap(true)
     row.vendor = Text(row, "", 76, vendorColumn - padding, padding, 11)
     row.auction = Text(row, "", 80, auctionColumn - padding, padding, 11)
-    CenterText(row.name, row, 46)
+    CenterText(row.name, row, itemRowTextLeft, 0, itemRowIconSize)
     CenterText(row.vendor, row, vendorColumn - padding)
     CenterText(row.auction, row, auctionColumn - padding)
     row.vendor:SetWordWrap(false)
@@ -954,18 +973,6 @@ end
 
 function UI.Layout(recipe, statusPadding)
     UI.market:SetShown(recipe ~= nil and recipe.auction ~= nil and recipe.age ~= nil)
-    if recipe and not recipe.learned then
-        local sourceHeight = UI.sourceContent:GetHeight()
-        local visibleHeight = math.min(sourceHeight, 186)
-        UI.sourceScroll:SetHeight(visibleHeight)
-        UI.sourceScroll.ScrollBar:SetShown(sourceHeight > visibleHeight)
-        local mapTop = materialsTop + visibleHeight + padding
-        Place(UI.sourceMap, UI.detail, padding, mapTop)
-        UI.detailContentHeight = mapTop + (UI.sourceMap:IsShown() and UI.sourceMap:GetHeight() + padding or 0)
-        if UI.outputRow:IsShown() then UI.detailContentHeight = PlaceOutput(UI.detailContentHeight) end
-        UI.LayoutWindow()
-        return
-    end
     local reagentCount = recipe and #recipe.reagents or 0
     local contentHeight = math.max(materialRowHeight, reagentCount * materialRowStride - listRowGap)
     local materialsHeight = math.min(contentHeight, materialRowStride * 4 - listRowGap)
@@ -980,7 +987,31 @@ function UI.Layout(recipe, statusPadding)
     UI.materialContent:SetHeight(contentHeight)
     if UI.materialScroll.ScrollBar then UI.materialScroll.ScrollBar:SetShown(contentHeight > materialsHeight) end
 
-    local arrowTop = materialsTop + materialsHeight + padding
+    local nextTop = materialsTop + (UI.materialScroll:IsShown() and materialsHeight + padding or 0)
+    if UI.skillPlan:IsShown() then
+        Place(UI.skillPlan, UI.detail, padding, nextTop)
+        nextTop = nextTop + math.ceil(UI.skillPlan:GetStringHeight()) + padding
+    end
+    if recipe and not recipe.learned then
+        if UI.materialNotice:IsShown() then
+            Place(UI.materialNotice, UI.detail, padding, nextTop)
+            nextTop = nextTop + UI.materialNotice:GetStringHeight() + padding
+        end
+        if UI.outputRow:IsShown() then nextTop = PlaceOutput(nextTop) end
+        Place(UI.sourceHeading, UI.detail, padding, nextTop)
+        local sourceTop = nextTop + UI.sourceHeading:GetStringHeight() + padding
+        Place(UI.sourceScroll, UI.detail, padding, sourceTop)
+        local sourceHeight = UI.sourceContent:GetHeight()
+        local visibleHeight = math.min(sourceHeight, 186)
+        UI.sourceScroll:SetHeight(visibleHeight)
+        UI.sourceScroll.ScrollBar:SetShown(sourceHeight > visibleHeight)
+        local mapTop = sourceTop + visibleHeight + padding
+        Place(UI.sourceMap, UI.detail, padding, mapTop)
+        UI.detailContentHeight = mapTop + (UI.sourceMap:IsShown() and UI.sourceMap:GetHeight() + padding or 0)
+        UI.LayoutWindow()
+        return
+    end
+    local arrowTop = nextTop
     Place(UI.conversionArrow, UI.detail, (detailWidth - UI.conversionArrow:GetWidth()) / 2, arrowTop)
     local outputHeadingTop = arrowTop + UI.conversionArrow:GetHeight() + padding
     local controlsTop = PlaceOutput(outputHeadingTop)
@@ -1092,7 +1123,7 @@ function UI.RefreshCraftButtons()
     local controlsVisible = #missing == 0 and recipe ~= nil and recipe.learned and not recipe.unsupported
     local planned = controlsVisible and recipe.canCreateMultiple and count or 1
     local validPlan = planned >= 1 and planned == math.floor(planned)
-    if recipe and recipe.learned then
+    if recipe then
         for index, reagent in ipairs(recipe.reagents) do
             local row = UI.materialRows[index]
             local needed = validPlan and planned * reagent.required or nil
@@ -1137,44 +1168,72 @@ end
 
 local rankHeadings = {auction = "AH sale value", margin = "Margin / craft"}
 
-local function LedgerRowLayout(recipe, sort, measureWidth)
-    local layout = {count = "", requirement = ""}
+local function LedgerRowLayout(recipe, profession, sort, measureWidth, wornEnchants)
+    local layout = {name = recipe.name, count = "", requirement = ""}
+    local enchant = wornEnchants and addon.equipmentEnchants[recipe.id]
+    local wornInSection = enchant and wornEnchants[enchant.section]
+    layout.equipped = wornInSection and wornInSection[enchant.enchantID]
+    local currentSkill = profession and profession.rank
+    local atSkillCap = currentSkill and profession.maximum and profession.maximum > 0 and currentSkill >= profession.maximum
+    if atSkillCap or recipe.canSkillUp == false or recipe.skillRoom == 0 or recipe.difficulty == 3 then
+        layout.skillSymbol = "–"
+    else
+        layout.atlas = skillAtlases[recipe.difficulty]
+        if not layout.atlas then layout.skillSymbol = "?" end
+    end
     if recipe.learned then
-        layout.noSkillUp = recipe.canSkillUp == false or recipe.skillRoom == 0 or recipe.difficulty == 3
-        if recipe.canSkillUp and not layout.noSkillUp then layout.atlas = skillAtlases[recipe.difficulty] end
         layout.count = "[" .. recipe.available .. "]"
     else
-        if recipe.requiredSkill then layout.requirement = "Requires skill " .. recipe.requiredSkill end
+        layout.skillTooLow = currentSkill and recipe.requiredSkill and currentSkill < recipe.requiredSkill
+        layout.requirement = layout.skillTooLow and ("Requires skill " .. recipe.requiredSkill) or "Unlearned"
         local merchantPrice = addon.RecipeSources.MerchantFavorPrice(addon.RecipeSources.Entry(recipe.professionID, recipe.id))
         if merchantPrice then
-            local separator = layout.requirement ~= "" and "   " or ""
-            layout.requirement = layout.requirement .. separator .. "|cffffd100Costs " .. merchantPrice .. "|r"
+            layout.requirement = layout.requirement .. "   |cffffd100Costs " .. merchantPrice .. "|r"
         end
     end
-    if recipe.available == 0 and sort == "skill" then
-        layout.value = ""
+    layout.valueFontSize = 11
+    if sort == "equipment" then
+        if enchant then
+            layout.name = recipe.section == "Pinned" and (enchant.section .. " (" .. enchant.effect .. ")") or enchant.effect
+        end
+        layout.value = layout.equipped and "Equipped" or ""
     elseif sort == "skill" then
-        local estimate = recipe.rankValue and math.floor(recipe.rankValue)
-        layout.value = "Est " .. (estimate or "?") .. (estimate == 1 and " skill-up" or " skill-ups")
+        if layout.equipped then
+            local separator = layout.requirement == "" and "" or "   "
+            layout.requirement = layout.requirement .. separator .. "|cff7dd978Equipped|r"
+        end
+        layout.value = ""
+        if recipe.available > 0 then
+            local estimate = recipe.skillEstimate and math.floor(recipe.skillEstimate)
+            layout.value = "Est. " .. (estimate or "?") .. (estimate == 1 and " skill-up" or " skill-ups")
+        end
     elseif not recipe.outputID or recipe.isEnchant or recipe.bound then
         layout.value = "—"
     elseif sort == "auction" then
         layout.value = Model.Money(recipe.auctionTotal, "?") .. " / craft"
-        if recipe.available > 0 then layout.batchSaleValue = Model.Money(recipe.batchPrice, "?") .. " craftable" end
+        if recipe.available > 0 then layout.rankDetail = Model.Money(recipe.batchPrice, "?") .. " craftable" end
     else
-        layout.value = Model.Money(recipe.rankValue, "?")
+        layout.value = ""
+        for _, reagent in ipairs(recipe.reagents) do
+            if reagent.required > 0 and (reagent.owned or 0) > 0 then
+                layout.value = Model.Money(recipe.marginPerCraft, "?") .. " w/ bag mats"
+                break
+            end
+        end
+        layout.rankDetail = Model.Money(recipe.auctionMaterialsMarginPerCraft, "?") .. " w/ AH mats"
     end
-    local skillIconWidth = UI.skillIconWidths[layout.atlas] or (layout.noSkillUp and UI.skillIconWidths[skillAtlases[2]])
-    layout.countLeft = recipeTextLeft + (skillIconWidth and skillIconWidth + 1 or 0)
+    local skillIconWidth = UI.skillIconWidths[layout.atlas or skillAtlases[2]]
+    layout.countLeft = recipeTextLeft + skillIconWidth + 1
     layout.countWidth = measureWidth(layout.count, 12)
     layout.nameLeft = layout.countLeft + layout.countWidth + (recipe.learned and 2 or 0)
-    layout.valueWidth = math.max(measureWidth(layout.value, 11), measureWidth(layout.batchSaleValue or "", 11))
-    local valueHeight = layout.batchSaleValue and recipeLineHeight + recipeLineStride or recipeLineHeight
+    layout.valueWidth = math.max(measureWidth(layout.value, layout.valueFontSize), measureWidth(layout.rankDetail or "", layout.valueFontSize))
+    layout.twoValueLines = layout.rankDetail and layout.value ~= ""
+    local valueHeight = layout.twoValueLines and recipeLineHeight + recipeLineStride or recipeLineHeight
     layout.nameWidth = math.max(1, recipeRight - layout.valueWidth - 8 - layout.nameLeft)
     layout.nameHeight = recipeLineHeight
-    if measureWidth(recipe.name, 12) > layout.nameWidth then
+    if measureWidth(layout.name, 12) > layout.nameWidth then
         UI.nameMeasure:SetWidth(layout.nameWidth)
-        UI.nameMeasure:SetText(recipe.name)
+        UI.nameMeasure:SetText(layout.name)
         layout.nameHeight = math.max(recipeLineHeight, math.ceil(UI.nameMeasure:GetStringHeight()) + 2)
     end
     layout.titleHeight = math.max(recipeIconSize, layout.nameHeight, valueHeight)
@@ -1199,10 +1258,14 @@ function UI.RefreshList(revealSelection, refreshCatalog)
             UI.catalogRecipes = addon.RecipeSources.WithCatalog(state.recipes, state.professionID, maximumSkill or nil)
         end
     end
-    UI.rows = Model.Select(UI.catalogRecipes, state.query, state.sort, ProfessionKitDB.pinnedRecipes,
+    local enchanting = state.professionID == 333
+    local wornEnchants = enchanting and addon.Targets.WornEnchants()
+    local sort = enchanting and (state.enchantingSort or "equipment") or state.sort
+    UI.activeSort = sort
+    UI.rows = Model.Select(UI.catalogRecipes, state.query, sort, ProfessionKitDB.pinnedRecipes,
         state.showUnlearned, maximumSkill, addon.recipeCatalog[state.professionID])
     local splitSections = {}
-    if not state.showUnlearned then
+    if sort ~= "equipment" and not state.showUnlearned then
         for index = 2, #UI.rows do
             local previous, current = UI.rows[index - 1], UI.rows[index]
             if current.section == previous.section and previous.available > 0 and current.available == 0 then
@@ -1225,11 +1288,14 @@ function UI.RefreshList(revealSelection, refreshCatalog)
         end
         return widths[value]
     end
-    local heading = #UI.rows > 0 and rankHeadings[state.sort]
+    local heading = #UI.rows > 0 and rankHeadings[sort]
     for index, recipe in ipairs(UI.rows) do
-        local layout = LedgerRowLayout(recipe, state.sort, MeasureWidth)
+        local layout = LedgerRowLayout(recipe, UI.selectedProfession, sort, MeasureWidth, wornEnchants)
         local groupTop = rowTop
         if recipe.section ~= previousSection and (recipe.section ~= "Recipes" or previousSection) then
+            if not UI.recipeHeadings[recipe.section] then
+                UI.recipeHeadings[recipe.section] = Text(UI.recipeListContent, recipe.section, recipeTileWidth, 0, 0, 13, colors.accent)
+            end
             local gap = previousSection and recipeSectionGap or 0
             UI.headingTops[recipe.section] = rowTop + gap
             rowTop = rowTop + gap + recipeSectionHeight
@@ -1263,9 +1329,14 @@ function UI.RefreshList(revealSelection, refreshCatalog)
     UI.recipeContentHeight = #UI.rows > 0 and rowTop - listRowGap + recipeListTopInset + padding or 74
     UI.revealRecipeIndex = revealSelection and #UI.rows > 0 and (selectedIndex or 1) or nil
     UI.recipeRowsDirty = true
-    UI.skillSort:Active(state.sort == "skill")
-    UI.priceSort:Active(state.sort == "auction")
-    UI.marginSort:Active(state.sort == "margin")
+    UI.equipmentSort:SetShown(enchanting)
+    UI.priceSort:SetShown(not enchanting)
+    UI.marginSort:SetShown(not enchanting)
+    Place(UI.skillSort, UI.workspace, enchanting and 122 or 44, 76)
+    UI.equipmentSort:Active(sort == "equipment")
+    UI.skillSort:Active(sort == "skill")
+    UI.priceSort:Active(sort == "auction")
+    UI.marginSort:Active(sort == "margin")
     local selected = UI.rows[selectedIndex or 1]
     state.selected = selected and selected.id or nil
     UI.listEmpty:SetShown(#UI.rows == 0)
@@ -1340,7 +1411,7 @@ function UI.RenderRecipeRows(maximumDetailHeight, height, maximumOffset)
             tooltipLink = recipe.outputLink
             if recipe.isEnchant or not tooltipLink then tooltipLink = "spell:" .. recipe.id end
         end
-        SetTooltipLink(button, tooltipLink)
+        SetTooltipLink(button.iconHover, tooltipLink)
         button:SetShown(recipe ~= nil)
         if recipe then
             local top = UI.recipeTops[rowIndex] - offset
@@ -1365,38 +1436,47 @@ function UI.RenderRecipeRows(maximumDetailHeight, height, maximumOffset)
             button.icon:SetDesaturated(not recipe.learned)
             local titleOffset = recipeRowHeight / 2 - ledgerVerticalPadding - layout.titleHeight / 2
             Anchor(button.icon, "LEFT", button, "LEFT", recipeIconLeft, titleOffset)
+            local iconTop = top + ledgerVerticalPadding + (layout.titleHeight - recipeIconSize) / 2
+            button.iconHover:SetHitRectInsets(0, 0, math.max(0, -iconTop), math.max(0, iconTop + recipeIconSize - height))
             button.skillIcon:SetShown(not not layout.atlas)
             if layout.atlas then button.skillIcon:SetAtlas(layout.atlas, true) end
             Anchor(button.skillIcon, "LEFT", button, "LEFT", recipeTextLeft, titleOffset)
-            button.noSkillUp:SetShown(not not layout.noSkillUp)
-            CenterText(button.noSkillUp, button, recipeTextLeft, titleOffset)
+            button.skillSymbol:SetShown(layout.skillSymbol ~= nil)
+            button.skillSymbol:SetText(layout.skillSymbol or "")
+            CenterText(button.skillSymbol, button, recipeTextLeft, titleOffset)
             local difficulty = Model.Difficulty(recipe)
             button.count:SetText(layout.count)
             button.count:SetTextColor(unpack(recipe.available > 0 and colors.materialsAvailable or colors.materialsMissing))
             button.count:SetWidth(layout.countWidth)
             CenterText(button.count, button, layout.countLeft, titleOffset)
             button.name:SetWidth(layout.nameWidth)
-            button.name:SetText(recipe.name)
+            button.name:SetText(layout.name)
             CenterText(button.name, button, layout.nameLeft, titleOffset, layout.nameHeight)
             button.requiredSkill:SetShown(layout.requirement ~= "")
             button.requiredSkill:SetText(layout.requirement)
+            button.requiredSkill:SetTextColor(unpack(layout.skillTooLow and colors.error or colors.muted))
             button.requiredSkill:SetWidth(recipeRight - recipeIconLeft)
             CenterText(button.requiredSkill, button, recipeIconLeft, -recipeRowHeight / 2 + ledgerVerticalPadding + recipeLineHeight / 2, recipeLineHeight)
+            button.rankValue:SetFont(STANDARD_TEXT_FONT, layout.valueFontSize, "")
+            button.rankDetail:SetFont(STANDARD_TEXT_FONT, layout.valueFontSize, "")
             button.rankValue:SetText(layout.value)
             button.rankValue:SetWidth(layout.valueWidth)
             local valueLeft = recipeRight - layout.valueWidth
-            local valueOffset = layout.batchSaleValue and recipeLineStride / 2 or 0
+            local valueOffset = layout.twoValueLines and recipeLineStride / 2 or 0
             CenterText(button.rankValue, button, valueLeft, titleOffset + valueOffset, recipeLineHeight)
-            button.batchSaleValue:SetShown(layout.batchSaleValue ~= nil)
-            if layout.batchSaleValue then
-                button.batchSaleValue:SetText(layout.batchSaleValue)
-                button.batchSaleValue:SetWidth(layout.valueWidth)
-                CenterText(button.batchSaleValue, button, valueLeft, titleOffset - valueOffset, recipeLineHeight)
+            button.rankDetail:SetShown(layout.rankDetail ~= nil)
+            if layout.rankDetail then
+                button.rankDetail:SetText(layout.rankDetail)
+                button.rankDetail:SetWidth(layout.valueWidth)
+                CenterText(button.rankDetail, button, valueLeft, titleOffset - valueOffset, recipeLineHeight)
             end
-            local negativeMargin = addon.state.sort == "margin" and recipe.rankValue and recipe.rankValue < 0
-            button.rankValue:SetTextColor(unpack(negativeMargin and colors.error or colors.text))
+            local negativeAuctionMargin = UI.activeSort == "margin" and recipe.auctionMaterialsMarginPerCraft and recipe.auctionMaterialsMarginPerCraft < 0
+            button.rankDetail:SetTextColor(unpack(negativeAuctionMargin and colors.error or colors.text))
+            local negativeMargin = UI.activeSort == "margin" and recipe.rankValue and recipe.rankValue < 0
+            button.rankValue:SetTextColor(unpack(layout.equipped and UI.activeSort == "equipment" and colors.materialsAvailable or negativeMargin and colors.error or colors.text))
             button.name:SetTextColor(unpack(recipe.learned and difficulty.color or colors.muted))
             button:Active(isSelected, colors.recipeDetail)
+            if not isSelected then button:SetBackdropBorderColor(unpack(layout.equipped and colors.materialsAvailable or colors.border)) end
         end
     end
     UI.listCount:SetText(firstIndex .. "–" .. (firstIndex + visibleCount - 1) .. " of " .. #UI.rows)
@@ -1432,7 +1512,8 @@ local function ShowSourceRows(details)
 end
 
 function UI.Detail(recipe)
-    if not UI.selectedRecipe or not recipe or UI.selectedRecipe.id ~= recipe.id then
+    local selectionChanged = (UI.selectedRecipe and UI.selectedRecipe.id) ~= (recipe and recipe.id)
+    if selectionChanged then
         UI.materialScroll:SetVerticalScroll(0)
         UI.sourceScroll:SetVerticalScroll(0)
         addon.state.craftFailure = nil
@@ -1440,11 +1521,19 @@ function UI.Detail(recipe)
         if UI.equippedPicker then UI.equippedPicker:Hide() end
     end
     UI.selectedRecipe = recipe
+    local skillPlan = recipe and UI.activeSort == "skill" and Model.SkillPlanText(recipe)
+    UI.skillPlan:SetText(skillPlan or "")
+    UI.skillPlan:SetShown(not not skillPlan)
     local unlearned = recipe ~= nil and not recipe.learned
     UI.sourceHeading:SetShown(unlearned)
     UI.sourceScroll:SetShown(unlearned)
-    for _, heading in ipairs(UI.materialHeadings) do heading:SetShown(not unlearned) end
-    UI.materialScroll:SetShown(not unlearned)
+    local showMaterialRows = not unlearned or #recipe.reagents > 0
+    for index, heading in ipairs(UI.materialHeadings) do heading:SetShown(index == 1 or showMaterialRows) end
+    UI.materialScroll:SetShown(showMaterialRows)
+    UI.materialNotice:SetShown(unlearned and not recipe.knownReagents)
+    if UI.materialNotice:IsShown() then
+        UI.materialNotice:SetText(showMaterialRows and "Additional reagent details unavailable." or "Reagent details unavailable.")
+    end
     UI.mapQuery = nil
     if unlearned then
         local details, query, label, heading = addon.RecipeSources.Describe(recipe, UI.title:GetText())
@@ -1481,7 +1570,7 @@ function UI.Detail(recipe)
     end
     local isEnchant = recipe and recipe.isEnchant or false
     local fullTitleWidth = isEnchant or (unlearned and not recipe.age)
-    UI.recipeTitle:SetWidth(fullTitleWidth and detailWidth - 62 - padding or auctionColumn - 62 - padding)
+    UI.recipeTitle:SetWidth((fullTitleWidth and detailWidth or auctionColumn) - detailHeaderTextLeft - padding)
     UI.recipeTitle:SetWordWrap(isEnchant or unlearned)
     UI.recipeTitle:SetHeight((isEnchant or unlearned) and 44 or 24)
     UI.recipeCategory:SetShown(not isEnchant and not unlearned)
@@ -1528,7 +1617,11 @@ function UI.Detail(recipe)
         priceAge = recipe.age == 0 and "AH prices\nSeen today" or ("AH prices\n" .. recipe.age .. (recipe.age == 1 and " day old" or " days old"))
     end
     UI.market:SetText(priceAge)
-    UI.RefreshCraftButtons()
+    if selectionChanged and UI.quantity:GetText() ~= "1" then
+        UI.SetQuantity(1) -- OnTextChanged refreshes the materials and crafting controls.
+    else
+        UI.RefreshCraftButtons()
+    end
 end
 
 function UI.ToggleEquippedPicker()

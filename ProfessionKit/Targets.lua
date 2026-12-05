@@ -10,6 +10,39 @@ local function CarriedLocation(location)
     return bagID >= 0 and bagID <= (NUM_TOTAL_EQUIPPED_BAG_SLOTS or 5)
 end
 
+-- A permanent enchant ID can be shared by recipes for different equipment slots.
+local armorSections = {[2] = "Neck", [15] = "Cloaks", [5] = "Chest", [9] = "Bracers", [10] = "Gloves", [8] = "Boots"}
+function Targets.WornEnchants()
+    local worn = {}
+    local function Record(section, enchantID)
+        worn[section] = worn[section] or {}
+        worn[section][enchantID] = true
+    end
+    for slot = 1, 17 do
+        local section = armorSections[slot]
+        if section or slot == 16 or slot == 17 then
+            local link = GetInventoryItemLink("player", slot)
+            local enchantID = link and tonumber(link:match("item:%d+:(%d+)"))
+            if enchantID and enchantID > 0 then
+                if section then
+                    Record(section, enchantID)
+                else
+                    local _, _, _, equipLocation = C_Item.GetItemInfoInstant(link)
+                    if equipLocation == "INVTYPE_SHIELD" then Record("Shields", enchantID)
+                    elseif equipLocation == "INVTYPE_HOLDABLE" then Record("Off-hands", enchantID)
+                    elseif equipLocation == "INVTYPE_2HWEAPON" then
+                        Record("Two-handed weapons", enchantID)
+                        Record("Weapons", enchantID)
+                    elseif equipLocation == "INVTYPE_WEAPON" or equipLocation == "INVTYPE_WEAPONMAINHAND" or equipLocation == "INVTYPE_WEAPONOFFHAND" then
+                        Record("Weapons", enchantID)
+                    end
+                end
+            end
+        end
+    end
+    return worn
+end
+
 function Targets.Eligible(recipe, equipmentOnly)
     local items = {}
     if not recipe or not recipe.isEnchant or not C_TradeSkillUI.GetEnchantItems then return items end
@@ -84,4 +117,20 @@ end
 function Targets.ConfirmationVisible()
     return StaticPopup_Visible and not not (StaticPopup_Visible("REPLACE_TRADESKILL_ENCHANT")
         or StaticPopup_Visible("REPLACE_ENCHANT") or StaticPopup_Visible("TRADE_REPLACE_ENCHANT"))
+end
+
+function Targets.ConfirmIdenticalEnchant(request)
+    local dialog = request.identicalEnchantDialog
+    if not dialog or InCombatLockdown() or not StaticPopup_Visible or not StaticPopup_Visible(dialog) then return end
+    local confirm
+    if dialog == "REPLACE_TRADESKILL_ENCHANT" then
+        confirm = C_Item.ReplaceTradeskillEnchant
+    elseif dialog == "REPLACE_ENCHANT" then
+        confirm = C_Item.ReplaceEnchant
+    end
+    if type(confirm) == "function" then
+        -- Leave the dialog entirely to Blizzard, including when confirmation is rejected.
+        local success = pcall(confirm)
+        addon.Diagnostics.Record("identical-enchant-confirmation", {dialog = dialog, callReturned = success}, request.recipeID)
+    end
 end

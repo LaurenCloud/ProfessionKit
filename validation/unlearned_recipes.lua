@@ -94,17 +94,18 @@ local _, _, _, requirementLeft, requirementVertical = row.requiredSkill:GetPoint
 local _, _, _, valueLeft, valueVertical = row.rankValue:GetPoint()
 local topInset = row:GetHeight() / 2 - select(5, row.icon:GetPoint()) - row.icon:GetHeight() / 2
 local bottomInset = row:GetHeight() / 2 + requirementVertical - row.requiredSkill:GetHeight() / 2
-harness.Check("The unlearned icon and its skill requirement have matching outer padding", topInset == 11 and bottomInset == topInset)
-harness.Check("The unlearned requirement sits below the name and per-craft sale value", row.icon.desaturated and not row.noSkillUp:IsShown()
-    and row.count:GetText() == "" and row.requiredSkill:IsShown() and row.requiredSkill:GetText() == "Requires skill 65"
-    and row.requiredSkill.textColor[1] > row.requiredSkill.textColor[2] and requirementLeft == select(4, row.icon:GetPoint())
+harness.Check("The unlearned icon and its skill requirement have matching outer padding", topInset == 8 and bottomInset == topInset)
+harness.Check("At exactly the training skill the muted Unlearned label sits below the name and the native skill-up arrow stays visible",
+    row.icon.desaturated and row.skillIcon:IsShown() and row.skillIcon.atlas == "Professions-Icon-Skill-High" and not row.skillSymbol:IsShown()
+    and row.count:GetText() == "" and row.requiredSkill:IsShown() and row.requiredSkill:GetText() == "Unlearned"
+    and row.requiredSkill.textColor[1] == row.name.textColor[1] and requirementLeft == select(4, row.icon:GetPoint())
     and valueVertical > requirementVertical and valueLeft >= select(4, row.name:GetPoint()) + row.name:GetWidth() + 6
-    and row.rankValue:GetText() == addon.Model.Money(130) .. " / craft" and not row.batchSaleValue:IsShown())
+    and row.rankValue:GetText() == addon.Model.Money(130) .. " / craft" and not row.rankDetail:IsShown())
 harness.Check("Unlearned output uses the regular vendor and auction columns", UI.outputRow:IsVisible()
     and UI.outputRow.vendor:GetText() == addon.Model.Money(35) and UI.outputRow.auction:GetText() == addon.Model.Money(130)
     and UI.market:IsShown() and UI.vendorHeading:IsShown() and UI.auctionHeading:IsShown())
 harness.Check("Trainer detail displays native source and offers a profession trainer map search", SourceValue("Details") == "Visit a mining trainer."
-    and UI.sourceMap:IsVisible() and not UI.create:IsShown() and not UI.materialScroll:IsShown() and #mapSearches == 0)
+    and UI.sourceMap:IsVisible() and not UI.create:IsShown() and UI.materialScroll:IsShown() and #mapSearches == 0)
 UI.sourceMap:Click()
 harness.Check("Map opens only on click with the selected profession query", #mapSearches == 1 and mapSearches[1] == "Mining trainer")
 addon.Craft(false); addon.Craft(true)
@@ -123,31 +124,51 @@ harness.Check("Unpinning with the filter off hides the unlearned row and restore
 UI.showUnlearned:Click(); UI.skillSlider:SetValue(#UI.skillSlider.stops + 1); UI.search:SetText("Forge Inscription")
 harness.Check("A native unlearned recipe without a schematic or catalog record shows its own source", #UI.rows == 1
     and SourceValue("Source") == recipeSourceText[900001] and UI.mapQuery == "where to learn Forge Inscription"
-    and UI.recipeButtons[1].rankValue:GetText() == "—" and not UI.outputRow:IsShown() and not UI.recipeButtons[1].requiredSkill:IsShown())
+    and UI.recipeButtons[1].rankValue:GetText() == "—" and not UI.outputRow:IsShown() and UI.recipeButtons[1].requiredSkill:GetText() == "Unlearned")
 UI.search:SetText("Smelt Tin"); UI.pinRecipe:Click()
 harness.recipes[3304].info.learned = true
 harness.Event("NEW_RECIPE_LEARNED", 3304); harness.Advance(.25)
 harness.Check("Learning a pinned recipe restores craft controls, icon and quantity in place", UI.selectedRecipe.id == 3304
     and UI.selectedRecipe.learned and UI.create.enabled and not UI.sourceScroll:IsShown() and UI.rows[1].section == "Pinned" and not UI.recipeButtons[1].icon.desaturated
     and not UI.recipeButtons[1].requiredSkill:IsShown())
-harness.professions[3] = {name = "Engineering", id = 202, rank = 125, maximum = 150}
+harness.professions[3] = {name = "Engineering", id = 202, rank = 150, maximum = 225}
 harness.Item(264202, "Schematic: SAF-T Dynamite", 125, 0)
 harness.Item(260792, "SAF-T Dynamite", 75, 0, 1000)
 harness.Item(4411, "Schematic: Flame Deflector", 0, 0, 250000)
 harness.Item(4376, "Flame Deflector", 200, 0, 15000)
-harness.Recipe(3944, 202, "Flame Deflector", 4376, 2, 175, 1, {}, 3)
+harness.Item(4375, "Whirring Bronze Gizmo", 115, 40, 499)
+harness.Item(4402, "Small Flame Sac", 250, 0, 1115)
+harness.Recipe(3944, 202, "Flame Deflector", 4376, 2, 175, 1, {{4375, 1}, {4402, 1}}, 3)
 harness.recipes[3944].info.learned = false
 addon.Open(202); harness.Advance(1)
 UI.search:SetText("Flame Deflector")
+harness.Check("At Engineering 150 the unlearned Flame Deflector shows its low skill-up arrow and a neutral label",
+    row.requiredSkill:GetText() == "Unlearned" and row.requiredSkill.textColor[1] == row.name.textColor[1]
+    and row.skillIcon:IsShown() and row.skillIcon.atlas == "Professions-Icon-Skill-Low")
 harness.Check("Flame Deflector leads with its dropper and separates the required skill and schematic price",
     UI.sourceHeading:GetText() == "Recipe drop" and UI.sourceRows[1].label:GetText() == "Drops from" and SourceValue("Drops from") == dropIcon .. "Mekgineer Thermaplugg"
     and SourceValue("Skill to learn") == "Engineering 125" and SourceValue("Learn from") == "Schematic: Flame Deflector"
     and SourceValue("Recipe on AH") == addon.Model.Money(250000) and not SourceValue("Source") and UI.outputRow.auction:GetText() == addon.Model.Money(15000))
+local gizmo, sac = UI.materialRows[1], UI.materialRows[2]
+harness.Check("Unlearned Flame Deflector lists owned and missing reagents for one craft with their item tooltips and prices",
+    gizmo:IsVisible() and gizmo.name:GetText() == "40/1  Whirring Bronze Gizmo" and gizmo.tooltipLink == "item:4375" and gizmo.buyCount:GetText() == ""
+    and sac:IsVisible() and sac.name:GetText() == "0/1  Small Flame Sac" and sac.buyCount:GetText() == "Buy 1" and sac.auction:GetText() == addon.Model.Money(1115)
+    and not UI.materialNotice:IsShown() and not UI.create:IsVisible())
+harness.Check("The material list, recipe output and acquisition details each have their own space",
+    -select(5, UI.materialScroll:GetPoint()) + UI.materialScroll:GetHeight() < -select(5, UI.outputHeading:GetPoint())
+    and -select(5, UI.outputRow:GetPoint()) + UI.outputRow:GetHeight() < -select(5, UI.sourceHeading:GetPoint()))
 harness.Snapshot("unlearned-flame-deflector")
+harness.inventory[4402] = 1
+harness.Event("BAG_UPDATE_DELAYED"); harness.Advance(0.3)
+harness.Check("Obtaining the missing reagent updates the unlearned preview", sac.name:GetText() == "1/1  Small Flame Sac" and sac.buyCount:GetText() == "")
 UI.search:SetText("SAF-T Dynamite")
+harness.Check("Selecting a catalog-only recipe clears previous materials and identifies the missing data",
+    UI.materialNotice:IsVisible() and UI.materialNotice:GetText() == "Reagent details unavailable."
+    and not UI.materialScroll:IsVisible() and not sac:IsVisible())
 local fallbackFavorPrice = "|TInterface\\Icons\\Racial_Dwarf_FindTreasure:14:14|t 45 Merchant's Favor"
 harness.Check("The recipe list and detail use the Merchant's Favor texture when currency data is unavailable",
-    UI.recipeButtons[1].requiredSkill:GetText():find(fallbackFavorPrice, 1, true) and UI.sourceHeading:GetText() == "Recipe costs " .. fallbackFavorPrice)
+    row.requiredSkill:GetText():find("Unlearned", 1, true) == 1 and row.requiredSkill:GetText():find(fallbackFavorPrice, 1, true)
+    and row.skillSymbol:IsShown() and row.skillSymbol:GetText() == "?" and not row.skillIcon:IsShown() and UI.sourceHeading:GetText() == "Recipe costs " .. fallbackFavorPrice)
 C_CurrencyInfo = {GetCurrencyInfo = function(id) if id == 3402 then return {iconFileID = 135725} end end}
 addon.Refresh()
 local nativeFavorIcon = "|T135725:14:14|t "
@@ -162,6 +183,8 @@ harness.Check("The Alliance purchase identifies Fritz Fizzle and maps the displa
     and not SourceValue("Horde vendor") and UI.mapQuery == "Fritz Fizzle" and UI.sourceMap.label:GetText() == "Find vendor on map")
 UI.skillSlider:SetValue(#UI.skillSlider.stops + 1)
 UI.search:SetText("Satchel of Iron Grenades")
+harness.Check("Raising the skill filter above the player's rank keeps the unmet Engineering 165 requirement red",
+    row.requiredSkill:GetText():find("Requires skill 165", 1, true) == 1 and row.requiredSkill.textColor[2] < row.name.textColor[2])
 harness.Check("A rank-gated purchase shows its higher Favor price and Alliance standing", UI.sourceHeading:GetText() == "Recipe costs " .. nativeFavorIcon .. "180 Merchant's Favor"
     and SourceValue("Vendor rep") == "Friendly with Azeroth Commerce Authority")
 playerFaction = "Horde"

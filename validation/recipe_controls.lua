@@ -25,13 +25,13 @@ local unlearnedLeft, unlearnedTop = Position(UI.showUnlearned)
 harness.Check("Unlearned is centered on the sort row with space after Margin", marginLeft + UI.marginSort:GetWidth() < unlearnedLeft
     and marginTop - UI.marginSort:GetHeight() / 2 == unlearnedTop - UI.showUnlearned:GetHeight() / 2)
 harness.Check("Skill-ups shows the capped gain for forty crafts and leaves unavailable Bronze blank",
-    #UI.rows == 3 and UI.rows[1].id == 2657 and UI.rows[1].rankValue == 5 and ButtonFor(2657).rankValue:GetText() == "Est 5 skill-ups"
+    #UI.rows == 3 and UI.rows[1].id == 2657 and UI.rows[1].rankValue == 5 and ButtonFor(2657).rankValue:GetText() == "Est. 5 skill-ups"
     and ButtonFor(2659).count:GetText() == "[0]" and ButtonFor(2659).rankValue:GetText() == "")
 UI.priceSort:Click()
 harness.Check("Sale value shows one craft for Bronze and both one craft and the full batch for Copper",
     UI.rows[1].id == 2657 and UI.rows[1].batchPrice == 2720 and ButtonFor(2657).rankValue:GetText() == addon.Model.Money(68) .. " / craft"
-    and ButtonFor(2657).batchSaleValue:IsShown() and ButtonFor(2657).batchSaleValue:GetText() == addon.Model.Money(2720) .. " craftable"
-    and UI.rows[2].id == 3304 and ButtonFor(2659).rankValue:GetText() == addon.Model.Money(230) .. " / craft" and not ButtonFor(2659).batchSaleValue:IsShown())
+    and ButtonFor(2657).rankDetail:IsShown() and ButtonFor(2657).rankDetail:GetText() == addon.Model.Money(2720) .. " craftable"
+    and UI.rows[2].id == 3304 and ButtonFor(2659).rankValue:GetText() == addon.Model.Money(230) .. " / craft" and not ButtonFor(2659).rankDetail:IsShown())
 harness.Check("Copper's vendor and AH totals share the output columns and fit above the crafting controls",
     UI.batchTotals:IsVisible() and UI.batchTotals.vendor:GetText() == addon.Model.Money(400) and UI.batchTotals.auction:GetText() == addon.Model.Money(2720)
     and Position(UI.batchTotals) + Position(UI.batchTotals.vendor) == Position(UI.vendorHeading)
@@ -59,6 +59,16 @@ harness.Recipe(3920, 202, "Crafted Light Shot", 8067, 3, 45, 200, {{2840, 1}}, 3
 harness.Recipe(3919, 202, "Rough Dynamite", 4358, 3, 60, 1, {{2840, 1}}, 3)
 addon.Open(202); harness.Advance(1)
 ButtonFor(3922):Click()
+UI.quantity:SetText("4")
+harness.Event("BAG_UPDATE_DELAYED"); harness.Advance(0.3)
+ButtonFor(3922):Click()
+harness.Check("Refreshing and reselecting Copper Bolts keeps the entered quantity", UI.quantity:GetText() == "4"
+    and UI.materialRows[1].name:GetText():find("/4  Copper Bar", 1, true))
+ButtonFor(3923):Click()
+harness.Check("Switching to Rough Copper Bomb resets the quantity and materials to one craft", UI.quantity:GetText() == "1"
+    and UI.materialRows[1].name:GetText():find("/1  Copper Bar", 1, true))
+ButtonFor(3922):Click()
+harness.Check("Returning to Copper Bolts starts at one craft", UI.quantity:GetText() == "1")
 local bomb = ButtonFor(3923)
 local countLeft, countVertical = Position(bomb.count)
 local iconLeft = Position(bomb.icon)
@@ -66,19 +76,21 @@ local nameLeft, nameVertical = Position(bomb.name)
 local valueLeft, valueVertical = Position(bomb.rankValue)
 local wheelSize = UI.craftWheel:GetWidth()
 local wheelLeft = iconLeft - (wheelSize - bomb.icon:GetWidth()) / 2
-harness.Check("Gray recipes place the dash between the craft wheel and the count", bomb.noSkillUp:IsShown()
-    and Position(bomb.noSkillUp) - wheelLeft - wheelSize == 1 and countLeft == Position(bomb.noSkillUp) + bomb.noSkillUp:GetWidth() + 1)
+harness.Check("Gray recipes place the dash between the craft wheel and the count", bomb.skillSymbol:IsShown()
+    and Position(bomb.skillSymbol) - wheelLeft - wheelSize == 1 and countLeft == Position(bomb.skillSymbol) + bomb.skillSymbol:GetWidth() + 1)
 harness.Check("Short ledger rows fit the icon, name and active value on one line", countVertical == nameVertical
-    and valueVertical == nameVertical and nameLeft + bomb.name:GetWidth() + 6 <= valueLeft and bomb:GetHeight() == 44)
-harness.Check("The centered wheel clears the border and the value aligns with the column heading", wheelLeft == 8
-    and bomb:GetHeight() / 2 - nameVertical - wheelSize / 2 == 7
+    and valueVertical == nameVertical and nameLeft + bomb.name:GetWidth() + 6 <= valueLeft and bomb:GetHeight() == 48)
+harness.Check("Recipe, reagent and output rows show 32-unit icons and the selected recipe has a 48-unit icon",
+    bomb.icon:GetWidth() == 32 and UI.materialRows[1].icon:GetWidth() == 32 and UI.outputRow.icon:GetWidth() == 32 and UI.outputIcon:GetWidth() == 48)
+harness.Check("The centered wheel clears the border and the value aligns with the column heading", wheelLeft == 6
+    and bomb:GetHeight() / 2 - nameVertical - wheelSize / 2 == 4
     and Position(bomb) + valueLeft + bomb.rankValue:GetWidth() == Position(UI.rankHeading) + UI.rankHeading:GetWidth())
 local allNamesFit, allPricesFit, allCountsFit = true, true, true
 for _, button in ipairs(UI.recipeButtons) do
     if button:IsShown() then
         allNamesFit = allNamesFit and button.name:GetHeight() >= button.name:GetStringHeight()
         allPricesFit = allPricesFit and button.rankValue:GetWidth() >= button.rankValue:GetUnboundedStringWidth()
-            and (not button.batchSaleValue:IsShown() or button.batchSaleValue:GetWidth() >= button.batchSaleValue:GetUnboundedStringWidth())
+            and (not button.rankDetail:IsShown() or button.rankDetail:GetWidth() >= button.rankDetail:GetUnboundedStringWidth())
         allCountsFit = allCountsFit and button.count:GetWidth() >= button.count:GetUnboundedStringWidth() + 2
     end
 end
@@ -125,14 +137,14 @@ harness.prices[4360] = 1234567
 addon.Refresh()
 bomb = ButtonFor(3923)
 local wrappedHeight = bomb:GetHeight()
-harness.Check("Long recipe names wrap within their column and leave all coin denominations readable", wrappedHeight > 44
+harness.Check("Long recipe names wrap within their column and leave all coin denominations readable", wrappedHeight > 48
     and bomb.name:GetHeight() >= bomb.name:GetStringHeight() and bomb.name:GetHeight() <= wrappedHeight
     and Position(bomb.name) + bomb.name:GetWidth() + 6 <= Position(bomb.rankValue)
     and bomb.rankValue:GetWidth() >= bomb.rankValue:GetUnboundedStringWidth() and GapAfterBomb() == wrappedHeight + 6)
 harness.inventory[2840] = 0
 harness.recipes[3923].info.name, harness.prices[4360] = oldName, oldPrice
 addon.Refresh()
-harness.Check("The list closes the extra space when a recipe fits again", ButtonFor(3923):GetHeight() == 44 and GapAfterBomb() == 50)
+harness.Check("The list closes the extra space when a recipe fits again", ButtonFor(3923):GetHeight() == 48 and GapAfterBomb() == 54)
 harness.inventory[2840] = 1
 addon.Refresh()
 ButtonFor(3919):Click()
@@ -172,13 +184,13 @@ local titleVerticalBeforeSort = select(2, Position(powder.name))
 UI.skillSort:Click()
 powder = ButtonFor(3918)
 harness.Check("Switching to Skill-ups replaces money with the estimated gain in the same column", not UI.rankHeading:IsShown() and select(2, Position(UI.recipeViewport)) == -12
-    and select(2, Position(powder.name)) == titleVerticalBeforeSort and powder.rankValue:GetText() == "Est 4 skill-ups")
+    and select(2, Position(powder.name)) == titleVerticalBeforeSort and powder.rankValue:GetText() == "Est. 4 skill-ups")
 harness.Snapshot("engineering-skillups")
 UI.marginSort:Click()
-harness.Check("Twenty-four Rough Blasting Powder crafts show the margin for one craft", ButtonFor(3918).rankValue:GetText() == addon.Model.Money(19)
+harness.Check("Twenty-four Rough Blasting Powder crafts show the margin for one craft", ButtonFor(3918).rankValue:GetText() == addon.Model.Money(19) .. " w/ bag mats"
     and UI.rankHeading:IsShown() and UI.rankHeading:GetText() == "Margin / craft" and select(2, Position(UI.recipeViewport)) == -32)
 UI.priceSort:Click()
-harness.Check("The same powder shows the sale value of twenty-four crafts", ButtonFor(3918).batchSaleValue:GetText() == addon.Model.Money(480) .. " craftable")
+harness.Check("The same powder shows the sale value of twenty-four crafts", ButtonFor(3918).rankDetail:GetText() == addon.Model.Money(480) .. " craftable")
 UI.skillSort:Click()
 harness.inventory[2835] = 0
 addon.Refresh()
@@ -190,7 +202,7 @@ harness.Check("With empty Engineering bags the first tile starts at the panel in
     allEstimatesOmitted and not UI.rankHeading:IsShown() and select(2, Position(UI.recipeButtons[1])) == -12)
 UI.priceSort:Click()
 for _, recipe in ipairs(UI.rows) do
-    harness.Check(recipe.name .. " prices a single craft with empty bags", ButtonFor(recipe.id).rankValue:GetText() == addon.Model.Money(recipe.auctionTotal, "?") .. " / craft" and not ButtonFor(recipe.id).batchSaleValue:IsShown())
+    harness.Check(recipe.name .. " prices a single craft with empty bags", ButtonFor(recipe.id).rankValue:GetText() == addon.Model.Money(recipe.auctionTotal, "?") .. " / craft" and not ButtonFor(recipe.id).rankDetail:IsShown())
 end
 harness.Check("An empty-bag sale list identifies the auction sale values", UI.rankHeading:IsShown() and UI.rankHeading:GetText() == "AH sale value"
     and select(2, Position(UI.recipeButtons[1])) == -32)
@@ -198,8 +210,62 @@ harness.inventory[2835] = 5
 addon.Refresh()
 harness.Check("Restocking adds a separate five-craft total below the per-craft value", UI.rankHeading:IsShown()
     and UI.rankHeading:GetText() == "AH sale value" and ButtonFor(3918).rankValue:GetText() == addon.Model.Money(20) .. " / craft"
-    and ButtonFor(3918).batchSaleValue:IsShown() and ButtonFor(3918).batchSaleValue:GetText() == addon.Model.Money(100) .. " craftable"
-    and select(2, Position(ButtonFor(3918).rankValue)) - select(2, Position(ButtonFor(3918).batchSaleValue)) >= ButtonFor(3918).rankValue:GetHeight())
+    and ButtonFor(3918).rankDetail:IsShown() and ButtonFor(3918).rankDetail:GetText() == addon.Model.Money(100) .. " craftable"
+    and select(2, Position(ButtonFor(3918).rankValue)) - select(2, Position(ButtonFor(3918).rankDetail)) >= ButtonFor(3918).rankValue:GetHeight())
 UI.skillSort:Click()
-harness.Check("Gaining materials for one estimated point restores the singular label", ButtonFor(3918).rankValue:GetText() == "Est 1 skill-up")
+harness.Check("Gaining materials for one estimated point restores the singular label", ButtonFor(3918).rankValue:GetText() == "Est. 1 skill-up")
+
+-- Shop for Gold Power Core at Engineering 156, restock, and continue crafting past green.
+local engineering = harness.professions[2]
+engineering.rank, engineering.maximum = 156, 225
+harness.Item(3577, "Gold Bar", 600, 0, 1249)
+harness.Item(10558, "Gold Power Core", 0, 0, 100)
+harness.Recipe(12584, 202, "Gold Power Core", 10558, 1, 190, 3, {{3577, 1}}, 3)
+UI.search:SetText("Gold Power Core")
+addon.Refresh()
+local core = ButtonFor(12584)
+harness.Check("At 156 with empty bags the three-core recipe plans 28 crafts to green", core.rankValue:GetText() == ""
+    and not core.rankDetail:IsShown() and UI.skillPlan:IsShown() and UI.skillPlan:GetText() == "Turns green at 170\nNeed 28 more Gold Bars")
+harness.inventory[3577] = 7
+addon.Refresh()
+core = ButtonFor(12584)
+harness.Check("Seven Gold Bars show the batch gain on the row and the remaining bars in recipe details",
+    core.rankValue:GetText() == "Est. 3 skill-ups" and not core.rankDetail:IsShown()
+    and Position(core.name) + core.name:GetWidth() < Position(core.rankValue)
+    and UI.skillPlan:IsShown() and UI.skillPlan:GetText() == "Turns green at 170\nNeed 21 more Gold Bars"
+    and select(2, Position(UI.skillPlan)) < select(2, Position(UI.materialScroll)) - UI.materialScroll:GetHeight()
+    and select(2, Position(UI.conversionArrow)) < select(2, Position(UI.skillPlan)) - UI.skillPlan:GetStringHeight())
+harness.Snapshot("engineering-gold-power-core-shopping")
+harness.inventory[3577] = 38
+addon.Refresh()
+core = ButtonFor(12584)
+harness.Check("A batch crossing green earns 14 estimated yellow points and two green points", core.rankValue:GetText() == "Est. 16 skill-ups"
+    and UI.skillPlan:GetText() == "Turns green at 170\nEnough materials in your bags")
+engineering.rank, harness.inventory[3577], harness.recipes[12584].info.relativeDifficulty = 170, 0, 2
+addon.Refresh()
+harness.Check("At green the shopping target advances to gray", UI.skillPlan:GetText() == "Turns gray at 190\nNeed 100 more Gold Bars")
+engineering.maximum = 175
+addon.Refresh()
+harness.Check("A lower trained maximum shortens the shopping target", UI.skillPlan:GetText() == "Trained skill cap at 175\nNeed 25 more Gold Bars")
+engineering.rank = 175
+addon.Refresh()
+harness.Check("Reaching the trained cap clears the shopping estimate", not UI.skillPlan:IsShown())
+engineering.rank, engineering.maximum = 156, 225
+harness.recipes[12584].info.relativeDifficulty = 1
+harness.recipes[12584].info.maxTrivialLevel = 200
+addon.Refresh()
+harness.Check("Conflicting live thresholds suppress the unverified shopping target", not UI.skillPlan:IsShown())
+harness.recipes[12584].info.maxTrivialLevel = 190
+harness.recipes[12584].info.learned = false
+harness.inventory[3577] = 27
+UI.showUnlearned:Click()
+addon.Refresh()
+core = ButtonFor(12584)
+harness.Check("An unlearned recipe at training skill uses bag contents for its one missing craft",
+    core.recipe.learned == false and UI.skillPlan:IsShown() and UI.skillPlan:GetText() == "Turns green at 170\nNeed 1 more Gold Bar" and core.rankValue:GetText() == "")
+UI.priceSort:Click()
+harness.Check("Changing to Sale value hides the skill plan", ButtonFor(12584).rankValue.fontSize == 11
+    and not UI.skillPlan:IsShown() and not ButtonFor(12584).rankDetail:IsShown())
+UI.showUnlearned:Click()
+UI.skillSort:Click()
 harness.Event("PLAYER_LOGOUT")

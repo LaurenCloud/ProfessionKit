@@ -26,20 +26,25 @@ harness.Check("Forty gray Copper crafts sort above zero Bronze and Tin", UI.rows
 harness.Check("The available gray recipe becomes the default selection", UI.selectedRecipe.id == 2657 and UI.createAll.label:GetText() == "Create all [40]" and UI.createAll.enabled)
 local copper, tin = ButtonFor(2657), ButtonFor(3304)
 copper:Run("OnEnter")
-harness.Check("Hovering Smelt Copper opens the native Copper Bar item link", GameTooltip:IsOwned(copper) and GameTooltip:IsShown() and GameTooltip.hyperlink == "item:2840")
-copper:Run("OnLeave")
-harness.Check("Leaving the recipe closes its item tooltip", not GameTooltip:IsShown())
+harness.Check("Hovering the recipe row outside the icon leaves item details closed", not GameTooltip:IsShown())
+local hover = copper.iconHover
+harness.Check("Only the recipe icon catches tooltip motion and clicks pass to the row", select(2, hover:GetPoint()) == copper.icon
+    and hover:GetNumPoints() == 2 and hover.mouseMotionEnabled and hover.mouseClickEnabled == false)
+hover:Run("OnEnter")
+harness.Check("Hovering the Smelt Copper icon opens the native Copper Bar item link", GameTooltip:IsOwned(hover) and GameTooltip:IsShown() and GameTooltip.hyperlink == "item:2840")
+hover:Run("OnLeave")
+harness.Check("Leaving the icon closes its item tooltip", not GameTooltip:IsShown())
 harness.Check("Craftable quantity is green while zero quantity is red", copper.count:GetText() == "[40]" and copper.count.textColor[2] > copper.count.textColor[1]
     and tin.count:GetText() == "[0]" and tin.count.textColor[1] > tin.count.textColor[2])
 harness.Check("Gray names retain difficulty color independently of quantity", copper.name.textColor[1] == tin.name.textColor[1] and copper.name.textColor[2] == tin.name.textColor[2]
-    and copper.noSkillUp:IsShown() and tin.noSkillUp:IsShown() and not copper.skillIcon:IsShown() and not tin.skillIcon:IsShown())
-harness.Check("Gray Copper shows zero skill-ups while unsupplied gray Tin has a blank estimate", copper.rankValue:GetText() == "Est 0 skill-ups" and tin.rankValue:GetText() == "")
+    and copper.skillSymbol:IsShown() and tin.skillSymbol:IsShown() and not copper.skillIcon:IsShown() and not tin.skillIcon:IsShown())
+harness.Check("Gray Copper shows zero skill-ups while unsupplied gray Tin has a blank estimate", copper.rankValue:GetText() == "Est. 0 skill-ups" and tin.rankValue:GetText() == "")
 harness.Snapshot("mining-gray-quantities")
 
 harness.recipes[3304].info.relativeDifficulty, harness.recipes[3304].info.canSkillUp = 0, true
 addon.Refresh()
 tin = ButtonFor(3304)
-harness.Check("A skillable recipe without materials retains its skill icon and red zero", tin.skillIcon:IsShown() and not tin.noSkillUp:IsShown() and tin.count.textColor[1] > tin.count.textColor[2]
+harness.Check("A skillable recipe without materials retains its skill icon and red zero", tin.skillIcon:IsShown() and not tin.skillSymbol:IsShown() and tin.count.textColor[1] > tin.count.textColor[2]
     and tin.name.textColor[1] == addon.Model.difficulties[0].color[1])
 harness.Snapshot("mining-availability-and-difficulty")
 harness.Check("Unavailable Tin ranks above gray Bronze by its one-craft skill potential",
@@ -49,10 +54,10 @@ harness.Check("Empty batches rank by the sale value of one craft including its y
     IndexOf(2659) == 2 and IndexOf(3304) == 3 and ButtonFor(2659).recipe.rankValue == 230 and ButtonFor(3304).recipe.rankValue == 130)
 UI.skillSort:Click()
 harness.inventory[2771] = 8
-copper:Run("OnEnter")
+hover:Run("OnEnter")
 addon.Refresh()
-harness.Check("The hovered tile switches to the Tin Bar tooltip when recipes reorder", GameTooltip:IsOwned(copper) and GameTooltip.hyperlink == "item:3576")
-copper:Run("OnLeave")
+harness.Check("The hovered icon switches to the Tin Bar tooltip when recipes reorder", GameTooltip:IsOwned(hover) and GameTooltip.hyperlink == "item:3576")
+hover:Run("OnLeave")
 harness.Check("Selected skillup score remains primary over available quantity", UI.rows[1].id == 3304 and UI.rows[1].available == 8 and UI.rows[2].available == 40)
 harness.Check("Explicit recipe selection survives automatic reordering", UI.selectedRecipe.id == 2657)
 harness.recipes[3304].info.relativeDifficulty, harness.recipes[3304].info.canSkillUp = 3, false
@@ -87,9 +92,9 @@ harness.recipes[3304].info.maxTrivialLevel = 200
 harness.inventory[2771] = 1
 addon.Refresh()
 tin = ButtonFor(3304)
-harness.Check("A fractional green skill-up chance keeps its arrow when the estimate rounds to zero", tin.rankValue:GetText() == "Est 0 skill-ups"
-    and tin.skillIcon:IsShown() and not tin.noSkillUp:IsShown())
+harness.Check("A fractional green skill-up chance keeps its arrow when the estimate rounds to zero", tin.rankValue:GetText() == "Est. 0 skill-ups"
+    and tin.skillIcon:IsShown() and not tin.skillSymbol:IsShown())
 harness.professions[1].rank = harness.professions[1].maximum
 addon.Refresh()
 tin = ButtonFor(3304)
-harness.Check("At the trained skill cap the same recipe shows the no-skill-up dash", tin.noSkillUp:IsShown() and not tin.skillIcon:IsShown())
+harness.Check("At the trained skill cap the same recipe shows the no-skill-up dash", tin.skillSymbol:IsShown() and not tin.skillIcon:IsShown())

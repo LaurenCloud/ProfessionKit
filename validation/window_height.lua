@@ -71,7 +71,8 @@ harness.Check("More screen space restores the preferred height at fixed width", 
 UI.search:SetText("Three material recipe")
 UI.pinRecipe:Click()
 UI.search:SetText("")
-DragHeight(637)
+local partialRowWindowHeight = 661
+DragHeight(partialRowWindowHeight)
 local listTop = -select(5, UI.list:GetPoint())
 local counterTop = -select(5, UI.listCount:GetPoint())
 local lastButton = UI.recipeButtons[UI.visibleRecipeCount]
@@ -126,7 +127,7 @@ harness.Snapshot("mining-resized-height")
 bar:SetValue(bar.maximum)
 lastButton = UI.recipeButtons[UI.visibleRecipeCount]
 harness.Check("Scrolling to the end shows the entire final recipe and preserves window height", lastButton.recipe == UI.rows[21]
-    and -select(5, lastButton:GetPoint()) + lastButton:GetHeight() == clipBottom and lastButton.hitInsets[4] == 0 and frame:GetHeight() == 637)
+    and -select(5, lastButton:GetPoint()) + lastButton:GetHeight() == clipBottom and lastButton.hitInsets[4] == 0 and frame:GetHeight() == partialRowWindowHeight)
 lastButton:Click()
 local markedRows = 0
 for _, button in ipairs(UI.recipeButtons) do
@@ -161,5 +162,6 @@ UI.search:SetText("Three material recipe")
 UI.pinRecipe:Click()
 harness.Check("A short search result stays compact and hides the scrollbar and range counter", UI.visibleRecipeCount == 1 and not UI.listCount:IsShown() and not bar:IsShown() and not bar.track:IsShown()
     and UI.list:GetHeight() == UI.recipeButtons[1]:GetHeight() + 12 - select(5, UI.recipeViewport:GetPoint()))
+UI.search:SetText("Smelt Copper")
 DragHeight(610)
 harness.Event("PLAYER_LOGOUT")

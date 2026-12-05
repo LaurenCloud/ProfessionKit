@@ -132,7 +132,9 @@ local function GapBetweenRows(first, second)
 end
 local recipeGap = GapBetweenRows(UI.recipeButtons[1], UI.recipeButtons[2])
 Check("Ingredient rows match the six-unit recipe gap", recipeGap == 6 and GapBetweenRows(UI.materialRows[1], UI.materialRows[2]) == recipeGap)
-Check("Four ingredient rows fit the viewport and all six fit the scroll content", UI.materialScroll:GetHeight() == 202 and UI.materialContent:GetHeight() == 306 and UI.materialScroll.ScrollBar:IsShown())
+local ingredientHeight = UI.materialRows[1]:GetHeight()
+Check("Four ingredient rows fit the viewport and all six fit the scroll content", UI.materialScroll:GetHeight() == 4 * ingredientHeight + 3 * 6
+    and UI.materialContent:GetHeight() == 6 * ingredientHeight + 5 * 6 and UI.materialScroll.ScrollBar:IsShown())
 harness.recipes[2657].schematic.reagentSlotSchematics = originalSlots
 addon.Refresh()
 
@@ -191,11 +193,11 @@ local recipeButton, materialRow = UI.recipeButtons[1], UI.materialRows[1]
 local _, _, _, iconInset = recipeButton.icon:GetPoint()
 local _, _, _, materialInset = materialRow.icon:GetPoint()
 Check("Recipe tiles reserve an inset around the craft wheel and material padding stays balanced",
-    iconInset - (UI.craftWheel:GetWidth() - recipeButton.icon:GetWidth()) / 2 == 8 and materialInset == (materialRow:GetHeight() - materialRow.icon:GetHeight()) / 2)
-Check("Short Mining list shows the selected skill gain beside the recipe", recipeButton.count:GetText() == "[6]" and recipeButton.name:GetText() == "Smelt Copper" and recipeButton.rankValue:GetText() == "Est 3 skill-ups")
+    iconInset - (UI.craftWheel:GetWidth() - recipeButton.icon:GetWidth()) / 2 == 6 and materialInset == 8 and materialInset == (materialRow:GetHeight() - materialRow.icon:GetHeight()) / 2)
+Check("Short Mining list shows the selected skill gain beside the recipe", recipeButton.count:GetText() == "[6]" and recipeButton.name:GetText() == "Smelt Copper" and recipeButton.rankValue:GetText() == "Est. 3 skill-ups")
 harness.inventory[2770] = 9
 addon.Refresh()
-Check("Displayed skillups round down while ranking preserves fractions", recipeButton.count:GetText() == "[9]" and recipeButton.rankValue:GetText() == "Est 4 skill-ups" and UI.rows[1].skillEstimate == 4.5)
+Check("Displayed skillups round down while ranking preserves fractions", recipeButton.count:GetText() == "[9]" and recipeButton.rankValue:GetText() == "Est. 4 skill-ups" and UI.rows[1].skillEstimate == 4.5)
 harness.inventory[2770] = 6
 addon.Refresh()
 harness.Snapshot("mining-short-list")
