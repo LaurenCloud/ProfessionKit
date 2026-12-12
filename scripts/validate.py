@@ -206,7 +206,7 @@ def render_scene(scene, destination):
     image.save(destination)
 
 
-def load_addon(replace_native=None, saved_variables=None):
+def load_addon(replace_native=None, saved_variables=None, auction_quotes=None, auction_analysis=None, demand_history=None):
     runtime = LuaRuntime(unpack_returned_tuples=True)
     runtime.execute((PROJECT / "validation/client.lua").read_text(encoding="utf-8"))
     runtime.execute("ProfessionKitAddon = {}")
@@ -216,6 +216,16 @@ def load_addon(replace_native=None, saved_variables=None):
         runtime.globals().ProfessionKitDB = runtime.table_from({"replaceNative": replace_native})
     addon = runtime.globals().ProfessionKitAddon
     manifest = (PROJECT / "ProfessionKit/ProfessionKit.toc").read_text(encoding="utf-8")
+    character_variables = re.search(r"^## SavedVariablesPerCharacter: (.+)$", manifest, re.MULTILINE)
+    if auction_quotes is not None:
+        assert character_variables and "ProfessionKitAuctionQuotes" in character_variables[1].split(", ")
+        runtime.globals().ProfessionKitAuctionQuotes = runtime.table_from(auction_quotes, recursive=True)
+    if auction_analysis is not None:
+        assert "ProfessionKitAuctionAnalysis" in character_variables[1].split(", ")
+        runtime.globals().ProfessionKitAuctionAnalysis = runtime.table_from(auction_analysis, recursive=True)
+    if demand_history is not None:
+        assert "ProfessionKitDemandHistory" in character_variables[1].split(", ")
+        runtime.globals().ProfessionKitDemandHistory = runtime.table_from(demand_history, recursive=True)
     for filename in manifest.splitlines():
         if filename.endswith(".lua"):
             source = (PROJECT / "ProfessionKit" / filename).read_text(encoding="utf-8")
@@ -336,6 +346,78 @@ def main():
         if arguments.auctionator_directory:
             auction_runtime.globals().AuctionatorDirectory = arguments.auctionator_directory.as_posix()
         auction_runtime.execute((PROJECT / "validation/auction_refresh.lua").read_text(encoding="utf-8"))
+        auction_reload = load_addon(saved_variables=plain(auction_runtime.globals().ProfessionKitDB),
+                                   auction_quotes=plain(auction_runtime.globals().ProfessionKitAuctionQuotes),
+                                   auction_analysis=plain(auction_runtime.globals().ProfessionKitAuctionAnalysis),
+                                   demand_history=plain(auction_runtime.globals().ProfessionKitDemandHistory))
+        auction_reload.globals().ProfessionKitRecipeBook = auction_reload.table_from(plain(auction_runtime.globals().ProfessionKitRecipeBook), recursive=True)
+        auction_reload.execute("""
+            Harness.professions[1].rank = 240
+            Harness.Item(7911, "Truesilver Ore", 500, 92, 2826)
+            Harness.Item(6037, "Truesilver Bar", 1250, 0, 3076)
+            Harness.Recipe(10098, 186, "Smelt Truesilver", 6037, 2, 250, 1, {{7911, 1}})
+            Harness.Event("ADDON_LOADED", "ProfessionKit")
+            AuctionHouseFrame = CreateFrame("Frame", nil, UIParent)
+            AuctionHouseFrame.Tabs = {CreateFrame("Button", nil, AuctionHouseFrame)}
+            local tabButton = CreateFrame("Button", nil, AuctionHouseFrame)
+            LibStub = function() return {
+                CreateTab = function(_, _, panel) panel:Hide() end,
+                GetButton = function() return tabButton end,
+                SetSelected = function() ProfessionKitAuctionPanel:Show() end,
+            } end
+            UnitFactionGroup = function() return "Horde" end
+            Auctionator.API.v1.RegisterForDBUpdate = function() end
+            C_AuctionHouse = {SearchForItemKeys = function() error("Unexpected auction search on open") end}
+            Harness.Event("AUCTION_HOUSE_SHOW")
+            tabButton:Click()
+            local auctionPanel = ProfessionKitAuctionPanel
+            local restoredBar
+            for _, result in ipairs(auctionPanel.results) do
+                if result.recipe.outputID == 6037 then restoredBar = result end
+            end
+            Harness.Check("A fresh UI session opens the saved batch view with its detailed ask and timestamp",
+                auctionPanel.batchButton:GetChecked() and restoredBar and restoredBar.unitSalePrice == 4239
+                    and auctionPanel.analysisTime:GetText():find(date("%b %d, %Y %H:%M", auctionPanel.market.completedAt), 1, true))
+            local comparisonLine
+            local originalAddLine = GameTooltip.AddLine
+            GameTooltip.AddLine = function(self, text, ...)
+                if text:find("Last comparison", 1, true) then comparisonLine = text end
+                return originalAddLine(self, text, ...)
+            end
+            for _, row in ipairs(auctionPanel.rows) do
+                if row.result == restoredBar and restoredBar then row:Run("OnEnter") end
+            end
+            GameTooltip.AddLine = originalAddLine
+            Harness.Check("The saved batch tooltip restores the comparison date at this auction house without a scan",
+                comparisonLine and comparisonLine:find(date("!%b %d, %Y", auctionPanel.market.completedAt), 1, true) ~= nil)
+            auctionPanel:Hide()
+            local market = auctionPanel.market
+            local history = ProfessionKitDemandHistory["Horde/5"][6037]
+            local day = math.floor(market.completedAt / 86400)
+            history.days = {[day] = {moved = {[68] = 20, [73] = 5, [75] = 32, [97] = 40, [473] = 1}, comparisonPrices = {[473] = 2}}}
+            history.lastBook = {[4239] = {10, 10}}
+            market.demand[6037] = nil
+            tabButton:Click()
+            local estimate = market.demand[6037]
+            Harness.Check("Reopening a formerly unknown estimate restores all 98 units across prices without inventing partial fills",
+                estimate and estimate.comparisons == 2 and estimate.units == 98 and estimate.competition == 10
+                    and estimate.partialFills == 0 and estimate.disappeared == 0)
+            auctionPanel:Hide()
+            ProfessionKitAddon.Open(186)
+            Harness.Advance(1)
+            local ui = ProfessionKitAddon.UI
+            ui.search:SetText("Smelt Truesilver")
+            Harness.Advance(0.3)
+            Harness.Check("A fresh UI session restores the detailed Truesilver total from character settings",
+                ui.batchTotals.auction:GetText() == ProfessionKitAddon.Model.Money(389988))
+            Harness.prices[6037] = 4500
+            Harness.Event("TRADE_SKILL_LIST_UPDATE")
+            Harness.Advance(0.3)
+            Harness.Check("A newer Auctionator price replaces the saved detailed price in the crafting total",
+                ui.batchTotals.auction:GetText() == ProfessionKitAddon.Model.Money(414000))
+        """)
+        for check in plain(auction_reload.globals().Harness.checks):
+            runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
         for check in plain(auction_runtime.globals().Harness.checks):
             runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
         runtime.globals().Harness.result.auctionRefresh = runtime.table_from(plain(auction_runtime.globals().Harness.result.auctionRefresh), recursive=True)

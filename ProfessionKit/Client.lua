@@ -57,7 +57,7 @@ local refreshItems
 
 function Client.WithRefreshItems(refresh, ...)
     local previous = refreshItems
-    refreshItems = {owned = {}, prices = {}, ages = {}}
+    refreshItems = {owned = {}, prices = {}, ages = {}, auctionCutPercent = Client.AuctionCutPercent()}
     local ok, result = pcall(refresh, ...)
     refreshItems = previous
     if not ok then error(result, 0) end
@@ -72,7 +72,7 @@ local function BagCount(itemID)
     return count
 end
 
-local function ReadAuctionPrice(itemID)
+local function AuctionatorPrice(itemID)
     local api = Auctionator and Auctionator.API and Auctionator.API.v1
     if not api or not api.GetAuctionPriceByItemID then return end
     local success, price = pcall(api.GetAuctionPriceByItemID, "ProfessionKit", itemID)
@@ -84,11 +84,35 @@ local function ReadAuctionPrice(itemID)
     return price
 end
 
+function Client.SaveAuctionQuotes(auctionCutPercent, outputPrices, browsePrices)
+    local quotes = {}
+    for itemID, price in pairs(outputPrices) do
+        quotes[itemID] = {price = price, recordedPrice = AuctionatorPrice(itemID) or browsePrices[itemID]}
+    end
+    ProfessionKitAuctionQuotes = ProfessionKitAuctionQuotes or {}
+    ProfessionKitAuctionQuotes[auctionCutPercent] = {observedAt = time(), items = quotes}
+end
+
+function Client.OutputPrice(itemID)
+    local recorded, age = Client.AuctionPrice(itemID)
+    local market = ProfessionKitAuctionQuotes and ProfessionKitAuctionQuotes[refreshItems and refreshItems.auctionCutPercent or Client.AuctionCutPercent()]
+    local quote = market and market.items[itemID]
+    if not quote then return recorded, age end
+    local daysSinceScan = math.max(0, math.floor((time() - market.observedAt) / 86400))
+    -- Auctionator may still have the browse price that preceded the detailed search.
+    -- A changed database price or a more recent day supersedes that completed scan.
+    if recorded and (recorded ~= quote.recordedPrice or (age and age < daysSinceScan)) then
+        market.items[itemID] = nil
+        return recorded, age
+    end
+    return quote.price, daysSinceScan
+end
+
 function Client.AuctionPrice(itemID)
-    if not refreshItems then return ReadAuctionPrice(itemID) end
+    if not refreshItems then return AuctionatorPrice(itemID) end
     local price = refreshItems.prices[itemID]
     if price ~= nil then return price or nil, refreshItems.ages[itemID] end
-    local observed, age = ReadAuctionPrice(itemID)
+    local observed, age = AuctionatorPrice(itemID)
     refreshItems.prices[itemID], refreshItems.ages[itemID] = observed or false, age
     return observed, age
 end
@@ -118,7 +142,7 @@ function Client.RetryMissingItems()
     end
 end
 
-function Client.Item(itemID, record)
+function Client.Item(itemID, record, priceLookup)
     if not itemID or itemID == 0 then return {} end
     local name, link, _, _, _, _, _, _, _, icon, sell, _, _, bind = C_Item.GetItemInfo(itemID)
     local known = knownItemInfo[itemID]
@@ -140,7 +164,7 @@ function Client.Item(itemID, record)
     record.vendorSell, record.bound, record.cached = sell, bind == 1, name ~= nil
     record.auction, record.age = nil, nil
     if record.cached and not record.bound then
-        record.auction, record.age = Client.AuctionPrice(itemID)
+        record.auction, record.age = (priceLookup or Client.AuctionPrice)(itemID)
     end
     local vendor = ProfessionKitDB and ProfessionKitDB.vendorPrices and ProfessionKitDB.vendorPrices[itemID]
     record.vendorBuy = vendor and vendor.price or nil
@@ -247,7 +271,7 @@ function Client.Recipe(recipeID, profession)
     local schematic = api.GetRecipeSchematic(recipeID, false)
     if not schematic then return nil end
     local itemID = schematic.outputItemID
-    local output = Client.Item(itemID)
+    local output = Client.Item(itemID, nil, Client.OutputPrice)
     local category = info.categoryID and api.GetCategoryInfo(info.categoryID)
     local spell = C_Spell.GetSpellInfo(recipeID)
     local recipeTypes = Enum.TradeskillRecipeType or {}
@@ -388,7 +412,7 @@ function Client.Browse(professionID)
             end
             if recipe.learned then RefreshReagentValues(recipe) end
             if recipe.learned and recipe.outputID and not recipe.isEnchant and not recipe.bound then
-                recipe.auction, recipe.age = Client.AuctionPrice(recipe.outputID)
+                recipe.auction, recipe.age = Client.OutputPrice(recipe.outputID)
             end
             if recipe.learned and recipe.outputMin then Model.PriceRecipe(recipe) end
         end

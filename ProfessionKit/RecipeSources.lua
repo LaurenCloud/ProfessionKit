@@ -95,7 +95,7 @@ function Sources.WithCatalog(recipes, professionID, currentRank)
                 ReadRecipeData(row, ok and info or nil, profession, Sources.Entry(professionID, row.id))
             end
             addon.Client.LoadUnlearnedReagentItems(row)
-            local output = addon.Client.Item(row.outputID)
+            local output = addon.Client.Item(row.outputID, nil, addon.Client.OutputPrice)
             row.outputName, row.outputLink = output.name or row.name, output.link
             row.auction, row.age, row.bound, row.vendorSell = output.auction, output.age, output.bound, output.vendorSell
             addon.Model.PriceRecipe(row)

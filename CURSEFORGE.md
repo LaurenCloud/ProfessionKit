@@ -12,6 +12,12 @@ Sort your recipes by estimated **Skill-ups** when you’re leveling, by **Sale v
 - **Plan what to learn next.** Check **Unlearned** to rank learned and unlearned recipes together within each section. **Max skill** starts at your current profession skill. Raise it to look ahead, then select a recipe to see where to learn it.
 - **Price both sides of a recipe.** Select a recipe to see which reagents you own, how many you need to buy for the quantity you entered, and what the finished items sell for at a vendor or on the auction house.
 
+## At the auction house
+
+With Auctionator installed, open the **ProfessionKit** tab to compare profit **Per craft** or run **Refresh analysis** and switch to **Batch pricer**. See how many crafts look profitable at current reagent prices, including the value of materials in your bags. Estimates assume you sell the full batch at the scanned price.
+
+Use **Find reagents** to open an Auctionator shopping search with the quantities and price limits for missing materials. You confirm each purchase. Repeat the analysis at the same auction house to see how much stock appears to move between scans.
+
 ## Getting started
 
 Open a profession as usual, press **K**, click the Field Kit on your minimap, or type `/professionkit`. **Vanilla professions** takes you back to Blizzard’s window for the current session.

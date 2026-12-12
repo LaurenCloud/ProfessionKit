@@ -22,10 +22,19 @@ Auctionator = {
 Load("Source/Database/Mixin.lua")
 Load("Source/API/v1/GetAuctionPrice.lua")
 Load("Source/API/v1/GetAuctionAge.lua")
+local function RealmRecords(data)
+    if type(data) == "string" then data = LibStub("LibCBOR-1.0"):Deserialize(data) end
+    if not data.serialized then return data end
+    local records = {}
+    for _, part in ipairs(data) do
+        for key, record in pairs(RealmRecords(part)) do records[key] = record end
+    end
+    return records
+end
 local replay = {items = {}, realms = 0, itemCount = 0}
 for realm, data in pairs(AUCTIONATOR_PRICE_DATABASE) do
     if realm ~= "__dbversion" then
-        if type(data) == "string" then data = LibStub("LibCBOR-1.0"):Deserialize(data) end
+        data = RealmRecords(data)
         replay.realms = replay.realms + 1
         Auctionator.Database = setmetatable({}, {__index = Auctionator.DatabaseMixin})
         Auctionator.Database:Init(data)
@@ -36,8 +45,9 @@ for realm, data in pairs(AUCTIONATOR_PRICE_DATABASE) do
                 if not Harness.items[itemID] then Harness.Item(itemID, "Recorded item " .. itemID, 0) end
                 local item = ProfessionKitAddon.Client.Item(itemID)
                 assert(item.auction == (value.m > 0 and value.m or nil), "Adapter returned incorrect real cached price for " .. key)
-                if itemID == 2770 or itemID == 2840 or itemID == 4238 or itemID == 4307 then
-                    table.insert(replay.items, {itemID = itemID, price = item.auction, age = item.age, recordedUnits = item.quantity})
+                if itemID == 2770 or itemID == 2840 or itemID == 4238 or itemID == 4307 or itemID == 2772 or itemID == 3575
+                    or itemID == 279985 or itemID == 11137 or itemID == 11174 then
+                    table.insert(replay.items, {realm = realm, itemID = itemID, price = item.auction, age = item.age, recordedUnits = item.quantity})
                 end
             end
         end

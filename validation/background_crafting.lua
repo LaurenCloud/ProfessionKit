@@ -39,6 +39,7 @@ for index = 1, 5 do
 end
 harness.Check("Deferred completion events finish the batch and clear its countdown", not addon.state.crafting and not UI.craftProgress:IsShown() and UI.craftRemaining:GetText() == "" and not addon.state.craftFailure)
 harness.Check("Background recovery never restarts crafting", #harness.crafts == 1)
+harness.Check("Completing a batch leaves the entered quantity alone", UI.quantity:GetText() == "6")
 
 UI.quantity:SetText("3"); UI.create:Click()
 request = addon.state.craftRequest
@@ -52,9 +53,22 @@ harness.casting = false
 harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", harness.castGUID, 2657)
 harness.Check("A real interruption still clears progress immediately", not addon.state.crafting and not UI.craftProgress:IsShown() and UI.recipeStatus:GetText() == "Crafting interrupted.")
 
-UI.create:Click(); harness.casting = false
+UI.create:Click()
+harness.CompleteCraft(2657)
+harness.inventory[2770] = harness.inventory[2770] - 1
+harness.StartCast(2657)
+harness.casting = false
+harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", harness.castGUID, 2657)
+harness.Advance(0.2)
+harness.Check("Interrupting the second of three crafts leaves two for Create despite extra ore", UI.quantity:GetText() == "2"
+    and UI.recipeStatus:GetText() == "Crafting interrupted." and UI.create.enabled and UI.materialRows[1].name:GetText() == "27/2  Copper Ore")
+UI.create:Click()
+harness.Check("The next Create click sends exactly the unfinished quantity", #harness.crafts == 4 and harness.crafts[4].count == 2)
+harness.CompleteCraft(2657)
+harness.casting = false
 harness.Advance(6.2)
 harness.Check("Repeated idle observations still release a genuinely stalled batch", not addon.state.crafting and UI.recipeStatus:GetText() == "Crafting stopped." and UI.create.enabled)
+harness.Check("A silent stop keeps the last unfinished craft without automatically restarting", UI.quantity:GetText() == "1" and #harness.crafts == 4)
 local timeout
 for _, entry in ipairs(ProfessionKitDB.craftDiagnostics.entries) do if entry.kind == "craft-idle-timeout" then timeout = entry end end
 harness.Check("Idle-stop diagnostics include both queue state and observation duration", timeout and timeout.details.queuedCrafts == 0 and timeout.details.idleSeconds >= 3)

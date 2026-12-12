@@ -112,8 +112,23 @@ Check("Four available Bronze crafts total eight bars in each output column", UI.
 harness.Snapshot("mining-batch-auction")
 UI.quantity:SetText("1"); UI.createAll:Click()
 Check("Create all uses freshly available count", #harness.crafts == 2 and harness.crafts[2].count == 4)
-for index = 1, 4 do harness.CompleteCraft(2659) end
+for remaining = 3, 0, -1 do
+    harness.inventory[3576] = remaining
+    harness.Event("BAG_UPDATE_DELAYED"); harness.Advance(0.2)
+    if remaining == 2 then
+        Select(3304)
+        Check("Browsing Smelt Tin shows the value of its own eight crafts", UI.batchTotals:IsVisible()
+            and UI.batchTotals.vendor:GetText() == addon.Model.Money(280) and UI.batchTotals.auction:GetText() == addon.Model.Money(1040))
+        Select(2659)
+    end
+    Check("Bronze keeps its starting Total with " .. remaining .. " crafts left in bags", UI.selectedRecipe.available == remaining and UI.batchTotals:IsVisible()
+        and UI.batchTotals.vendor:GetText() == addon.Model.Money(400) and UI.batchTotals.auction:GetText() == addon.Model.Money(920))
+    harness.CompleteCraft(2659)
+end
 harness.casting = false; harness.Event("UPDATE_TRADESKILL_CAST_STOPPED"); harness.Advance(0.2)
+Check("The finished Bronze batch hides Total with no materials left", UI.selectedRecipe.id == 2659 and not UI.batchTotals:IsVisible())
+harness.inventory[3576] = 4
+harness.Event("BAG_UPDATE_DELAYED"); harness.Advance(0.2)
 Select(2657)
 Check("Vanilla professions does not paint during profession switches", harness.visibleNativeShows == 0)
 Check("Single material compacts viewport and hides scrollbar", UI.materialScroll:GetHeight() == UI.materialRows[1]:GetHeight() and not UI.materialScroll.ScrollBar:IsShown())

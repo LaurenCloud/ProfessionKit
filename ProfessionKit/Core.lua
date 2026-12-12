@@ -166,6 +166,14 @@ local function FinishCraft(message, acceptUIErrorUntil)
     local request = state.craftRequest
     if request then RetireCast(request.activeCastGUID); RetireCast(request.sentCastGUID) end
     state.crafting, state.craftRequest = false, nil
+    if request and request.started and request.remaining > 0 and request.canCreateMultiple then
+        -- Set the quantity before the stop message because editing it clears the previous failure.
+        if Visible() and state.professionID == request.professionID and state.selected == request.recipeID then
+            UI.SetQuantity(request.remaining)
+        else
+            state.stoppedBatch = {professionID = request.professionID, recipeID = request.recipeID, remaining = request.remaining}
+        end
+    end
     state.craftFailure = message and {recipeID = request and request.recipeID or state.selected, message = message, acceptUIErrorUntil = acceptUIErrorUntil} or nil
     UI.RefreshCraftButtons()
     if addon.closeAfterCraft then
@@ -417,7 +425,8 @@ function addon.Craft(all)
     end
     state.craftFailure = nil
     local request = {recipeID = recipe.id, recipeName = recipe.name, professionID = state.professionID, icon = recipe.icon, count = count, remaining = count,
-        started = false, lastActivity = GetTime(), castSeconds = recipe.castSeconds, isEnchant = recipe.isEnchant, targetGUID = target and target.guid}
+        outputBatchTotals = Model.OutputBatchTotals(recipe), started = false, lastActivity = GetTime(), castSeconds = recipe.castSeconds,
+        canCreateMultiple = recipe.canCreateMultiple, isEnchant = recipe.isEnchant, targetGUID = target and target.guid}
     state.craftRequest = request
     state.crafting = true
     WatchCraft(request)

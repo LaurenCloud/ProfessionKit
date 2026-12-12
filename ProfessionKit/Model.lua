@@ -61,7 +61,7 @@ function Model.CraftMargin(recipe, crafts, auctionCutPercent)
     local salePrice = recipe.auctionTotal * crafts
     local auctionCut = math.floor(salePrice * auctionCutPercent / 100)
     local proceeds = salePrice - auctionCut
-    return proceeds - purchases, purchases, auctionMaterialCost and proceeds - auctionMaterialCost
+    return proceeds - purchases, purchases, auctionMaterialCost and proceeds - auctionMaterialCost, auctionMaterialCost
 end
 
 -- Average attempts per successful skill-up at the native orange, yellow and green difficulties.
@@ -121,6 +121,11 @@ function Model.PriceRecipe(recipe)
     recipe.vendorTotal = recipe.vendorSell and recipe.vendorSell * recipe.outputMin or nil
     recipe.batchPrice = recipe.auctionTotal and recipe.auctionTotal * recipe.available or nil
     EstimateSkill(recipe)
+end
+
+function Model.OutputBatchTotals(recipe)
+    if not recipe or not recipe.learned or recipe.available <= 0 or not recipe.outputID or recipe.isEnchant or recipe.isGathering then return nil end
+    return {vendor = recipe.vendorTotal and recipe.vendorTotal * recipe.available, auction = recipe.batchPrice, bound = recipe.bound}
 end
 
 function Model.SkillPlanText(recipe)

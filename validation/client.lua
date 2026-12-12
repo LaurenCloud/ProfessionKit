@@ -212,6 +212,7 @@ GameTooltip:SetScript("OnHide", function(self) self.owner, self.hyperlink = nil,
 ProfessionsFrame = CreateFrame("Frame", "ProfessionsFrame", UIParent); ProfessionsFrame:Hide()
 ProfessionsFrame:SetScript("OnHide", function() C_TradeSkillUI.CloseTradeSkill() end)
 STANDARD_TEXT_FONT, UISpecialFrames, SlashCmdList = "FrizQuadrata", {}, {}
+date = os.date
 tinsert, time = table.insert, function() return 1794787200 end
 function GetTime() return harness.now end
 function GetBuildInfo() return "Forever simulation", "16001", "2026-11-15", 16001 end
@@ -395,7 +396,9 @@ C_TradeSkillUI = {
     GetCraftableCount = function(id)
         local available = math.huge
         for _, slot in ipairs(harness.recipes[id].schematic.reagentSlotSchematics) do
-            available = math.min(available, math.floor((harness.inventory[slot.reagents[1].itemID] or 0) / slot.quantityRequired))
+            if slot.required then
+                available = math.min(available, math.floor((harness.inventory[slot.reagents[1].itemID] or 0) / slot.quantityRequired))
+            end
         end
         return available
     end,

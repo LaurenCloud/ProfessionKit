@@ -167,10 +167,14 @@ harness.Check("Engineering becomes craftable in place with the same search, reci
 UI.createAll:Click()
 harness.Check("Releasing that same button crafts the selected Engineering recipe at the live quantity", #harness.crafts == craftsBeforeActivation + 1
     and addon.state.craftRequest.professionID == 202 and addon.state.craftRequest.recipeID == 3918 and addon.state.craftRequest.count == 19)
+harness.CompleteCraft(3918)
+harness.StartCast(3918)
 SelectProfession(186)
+UI.quantity:SetText("2")
 harness.casting = false
 harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", harness.castGUID, 3918)
 harness.Advance(.2)
+harness.Check("Stopping Create all leaves the browsed Mining quantity intact", UI.quantity:GetText() == "2")
 UI.create:Run("OnMouseDown", "LeftButton"); UI.create:Click()
 harness.Advance(1)
 harness.Check("A release before native data arrives leaves Create ready and never queues a delayed craft", harness.current == 186 and UI.create.enabled
@@ -178,6 +182,7 @@ harness.Check("A release before native data arrives leaves Create ready and neve
 UI.create:Click()
 harness.Check("Create works directly after a slow source switch without a recipe click", addon.state.craftRequest and addon.state.craftRequest.professionID == 186)
 SelectProfession(202)
+harness.Check("Returning to Engineering restores the unfinished Create all quantity", UI.selectedRecipe.id == 3918 and UI.quantity:GetText() == "18")
 harness.casting = false
 harness.Event("UNIT_SPELLCAST_INTERRUPTED", "player", harness.castGUID, addon.state.craftRequest.recipeID)
 harness.Advance(.2)

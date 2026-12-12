@@ -1582,11 +1582,17 @@ function UI.Detail(recipe)
     UI.targetPanel:SetShown(isEnchant)
     UI.enchantEffect:SetShown(isEnchant)
     UI.outputRow:SetShown(recipe ~= nil and not isEnchant and showOutput)
-    local showBatchTotals = recipe and recipe.learned and recipe.available > 0 and recipe.outputID and not isEnchant and not recipe.isGathering
-    UI.batchTotals:SetShown(not not showBatchTotals)
-    if showBatchTotals then
-        UI.batchTotals.vendor:SetText(Model.Money(recipe.vendorTotal and recipe.vendorTotal * recipe.available, "?"))
-        UI.batchTotals.auction:SetText(recipe.bound and "—" or Model.Money(recipe.batchPrice, "?"))
+    local request = addon.state.craftRequest
+    local totals
+    if request and recipe and request.professionID == addon.state.professionID and request.recipeID == recipe.id then
+        totals = request.outputBatchTotals
+    else
+        totals = Model.OutputBatchTotals(recipe)
+    end
+    UI.batchTotals:SetShown(totals ~= nil)
+    if totals then
+        UI.batchTotals.vendor:SetText(Model.Money(totals.vendor, "?"))
+        UI.batchTotals.auction:SetText(totals.bound and "—" or Model.Money(totals.auction, "?"))
         UI.batchTotals:SetHeight(math.ceil(math.max(14, UI.batchTotals.vendor:GetStringHeight(), UI.batchTotals.auction:GetStringHeight())))
     end
     if isEnchant then
@@ -1617,8 +1623,14 @@ function UI.Detail(recipe)
         priceAge = recipe.age == 0 and "AH prices\nSeen today" or ("AH prices\n" .. recipe.age .. (recipe.age == 1 and " day old" or " days old"))
     end
     UI.market:SetText(priceAge)
-    if selectionChanged and UI.quantity:GetText() ~= "1" then
-        UI.SetQuantity(1) -- OnTextChanged refreshes the materials and crafting controls.
+    local stoppedBatch = addon.state.stoppedBatch
+    local quantity = selectionChanged and 1 or nil
+    if stoppedBatch and recipe and stoppedBatch.professionID == addon.state.professionID and stoppedBatch.recipeID == recipe.id then
+        quantity = stoppedBatch.remaining
+        addon.state.stoppedBatch = nil
+    end
+    if quantity and UI.quantity:GetText() ~= tostring(quantity) then
+        UI.SetQuantity(quantity) -- OnTextChanged refreshes the materials and crafting controls.
     else
         UI.RefreshCraftButtons()
     end
@@ -1626,6 +1638,14 @@ end
 
 function UI.ToggleEquippedPicker()
     if InCombatLockdown() then return end
+    local recipe = UI.selectedRecipe
+    local items = addon.Targets.Eligible(recipe, true)
+    if #items == 1 then
+        addon.Targets.Select(recipe, items[1].guid)
+        if UI.equippedPicker then UI.equippedPicker:Hide() end
+        UI.Detail(recipe)
+        return
+    end
     if UI.equippedPicker and UI.equippedPicker:IsShown() then UI.equippedPicker:Hide(); return end
     if not UI.equippedPicker then
         local frame = Panel(UI.frame, 340, 220, 0, 0)
@@ -1646,8 +1666,6 @@ function UI.ToggleEquippedPicker()
         UI.equippedPicker = frame
     end
     local frame = UI.equippedPicker
-    local recipe = UI.selectedRecipe
-    local items = addon.Targets.Eligible(recipe, true)
     for _, button in ipairs(frame.buttons) do button:Hide() end
     for index, item in ipairs(items) do
         local button = frame.buttons[index]
