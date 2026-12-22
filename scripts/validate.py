@@ -256,6 +256,7 @@ def main():
     navigation_runtime = load_addon()
     unlearned_runtime = load_addon()
     refresh_runtime = load_addon()
+    gamepad_runtime = load_addon()
     success = True
     error = None
     try:
@@ -292,6 +293,7 @@ def main():
         enchanting_runtime.execute((PROJECT / "validation/enchanting_stations.lua").read_text(encoding="utf-8"))
         navigation_runtime.execute((PROJECT / "validation/crafting_navigation.lua").read_text(encoding="utf-8"))
         unlearned_runtime.execute((PROJECT / "validation/unlearned_recipes.lua").read_text(encoding="utf-8"))
+        gamepad_runtime.execute((PROJECT / "validation/gamepad.lua").read_text(encoding="utf-8"))
         recipe_reload = load_addon(saved_variables=plain(unlearned_runtime.globals().ProfessionKitDB))
         recipe_reload.execute("""
             Harness.recipes[3304].info.learned = false
@@ -432,13 +434,13 @@ def main():
     report = plain(harness.result) if success else {"checks": plain(harness.checks), "error": error}
     # Include partial workflow results on failure so the report cannot say every
     # check passed while omitting the session that actually failed.
-    for session in (preferences_runtime, camping_runtime, recipe_ranking_runtime, recipe_controls_runtime, background_runtime, enchanting_runtime, navigation_runtime, unlearned_runtime, refresh_runtime):
+    for session in (preferences_runtime, camping_runtime, recipe_ranking_runtime, recipe_controls_runtime, background_runtime, enchanting_runtime, navigation_runtime, unlearned_runtime, refresh_runtime, gamepad_runtime):
         report["checks"].extend(plain(session.globals().Harness.checks))
     report["timestamp"] = datetime.now(timezone.utc).isoformat()
     report["passed"] = success
     report["sourceHashes"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (PROJECT / "ProfessionKit").iterdir() if path.is_file()}
     (arguments.output_directory / "integration-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    for session in (harness, preferences_runtime.globals().Harness, camping_runtime.globals().Harness, recipe_ranking_runtime.globals().Harness, recipe_controls_runtime.globals().Harness, enchanting_runtime.globals().Harness, navigation_runtime.globals().Harness, unlearned_runtime.globals().Harness):
+    for session in (harness, preferences_runtime.globals().Harness, camping_runtime.globals().Harness, recipe_ranking_runtime.globals().Harness, recipe_controls_runtime.globals().Harness, enchanting_runtime.globals().Harness, navigation_runtime.globals().Harness, unlearned_runtime.globals().Harness, gamepad_runtime.globals().Harness):
         for name, scene in session.snapshots.items():
             converted = plain(scene)
             (arguments.output_directory / f"{name}.json").write_text(json.dumps(converted, indent=2, ensure_ascii=False), encoding="utf-8")

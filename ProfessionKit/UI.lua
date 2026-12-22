@@ -859,6 +859,7 @@ function UI.Build()
         FinishResize()
         addon.Closed()
     end)
+    addon.Gamepad.Attach(frame)
 end
 
 function UI.MakeItemRow(parent, x, y)

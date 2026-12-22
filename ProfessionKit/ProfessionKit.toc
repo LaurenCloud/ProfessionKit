@@ -17,6 +17,7 @@ Client.lua
 Targets.lua
 Stations.lua
 UI.lua
+Gamepad.lua
 AuctionDemand.lua
 AuctionBatches.lua
 AuctionPanel.lua

@@ -191,6 +191,21 @@ function methods:SetStartPoint(anchor, relative, x, y) self.startPoint = {relati
 function methods:SetEndPoint(anchor, relative, x, y) self.endPoint = {relative.identifier, x, y} end
 function methods:RegisterEvent(event) self.events = self.events or {}; self.events[event] = true end
 function methods:IsEnabled() return self.enabled end
+function methods:EnableGamePadButton(enabled) self.gamePadButtons = enabled end
+function methods:SetPropagateKeyboardInput(propagate)
+    -- WoW refuses this call during combat lockdown.
+    assert(not harness.combat, "SetPropagateKeyboardInput is restricted in combat")
+    self.propagatesInput = propagate
+end
+-- Press and release a controller button on a frame which has enabled gamepad buttons.
+function harness.Pad(frame, button, holdSeconds)
+    assert(frame.gamePadButtons, "Gamepad buttons are not enabled")
+    frame:Run("OnGamePadButtonDown", button)
+    local propagated = frame.propagatesInput
+    if holdSeconds then frame:Run("OnUpdate", holdSeconds) end
+    frame:Run("OnGamePadButtonUp", button)
+    return propagated
+end
 function methods:Click(button)
     if not self.enabled then return end
     if self.kind == "CheckButton" then self.checked = not self.checked end
