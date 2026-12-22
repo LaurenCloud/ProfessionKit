@@ -117,9 +117,18 @@ UI.recipeButtons[1]:Click(); harness.Advance(1)
 harness.Check("After an interruption the browsed recipe and search survive live activation", harness.current == 186 and UI.selectedRecipe.id == 3304
     and UI.search:GetText() == "Tin" and UI.create.enabled and #harness.crafts == 2)
 local beforeCombat = openCount
-harness.combat = true; SelectProfession(197)
-harness.Check("Combat still prevents protected profession switching", openCount == beforeCombat and addon.state.professionID == 186)
-harness.combat = false
+harness.combat = true; harness.Event("PLAYER_REGEN_DISABLED")
+SelectProfession(197); SelectProfession(197)
+UI.search:SetText("Bolt of Linen Cloth"); UI.recipeButtons[1]:Click()
+UI.create:Click(); UI.createAll:Click(); UI.native:Click()
+harness.Advance(.5)
+harness.Check("Combat allows browsing and searching saved Tailoring while Mining stays live", openCount == beforeCombat and harness.current == 186
+    and addon.state.professionID == 197 and UI.selectedRecipe.id == 2963 and not UI.create.enabled and not UI.createAll.enabled
+    and not UI.native.enabled and #harness.crafts == 2 and not ProfessionsFrame:IsShown())
+SelectProfession(186); UI.search:SetText("Tin")
+harness.combat = false; harness.Event("PLAYER_REGEN_ENABLED"); harness.Advance(.5)
+harness.Check("Returning to the live tab in combat preserves the search and restores Create on exit", UI.selectedRecipe.id == 3304
+    and UI.create.enabled and UI.native.enabled and openCount == beforeCombat and #harness.crafts == 2)
 local switchTrace
 for _, entry in ipairs(ProfessionKitDB.craftDiagnostics.entries) do
     if entry.kind == "browse-profession-during-craft" then switchTrace = entry end
@@ -196,3 +205,13 @@ local beforeChangedSelection = #harness.crafts
 UI.create:Click()
 harness.Check("A recipe disappearing while Create is held never crafts the replacement selection", UI.selectedRecipe.id == 3922
     and UI.create.enabled and #harness.crafts == beforeChangedSelection and not addon.state.craftRequest)
+
+SelectProfession(186)
+harness.combat = true; harness.Event("PLAYER_REGEN_DISABLED")
+SelectProfession(202); UI.search:SetText("Bolts")
+harness.Advance(4)
+harness.Check("A delayed Mining open cannot displace Engineering browsed in combat", harness.current == 186 and UI.frame:IsShown()
+    and UI.selectedRecipe.id == 3922 and addon.state.professionID == 202 and not addon.state.loading)
+harness.combat = false; harness.Event("PLAYER_REGEN_ENABLED"); harness.Advance(.5)
+harness.Check("Combat exit preserves the search without starting a craft or changing professions", UI.search:GetText() == "Bolts"
+    and harness.current == 186 and not ProfessionsFrame:IsShown() and UI.create.enabled and #harness.crafts == beforeChangedSelection)

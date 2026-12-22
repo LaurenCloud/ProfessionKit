@@ -1,4 +1,4 @@
--- Drive the filter, acquisition details, learning, pins and map handoff with real Forever catalog IDs.
+-- Drive the filter, acquisition details, learning, pins and batch browsing with real Forever catalog IDs.
 local harness, addon = Harness, ProfessionKitAddon
 local UI = addon.UI
 local dropIcon = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_8:14:14|t "
@@ -20,16 +20,15 @@ C_Spell.GetSpellInfo = function(id)
     if names[id] then return {name = names[id], iconID = 136249, castTime = 3000} end
     return nativeSpellInfo(id)
 end
-local mapSearches = {}
-SlashCmdList.MAPSEEK = function(query) mapSearches[#mapSearches + 1] = query end
 local recipeSourceText = {[3304] = "Visit a mining trainer.", [900001] = "Read the inscription beside the forge."}
 C_TradeSkillUI.GetRecipeSourceText = function(id) return recipeSourceText[id] end
 C_Map = {GetAreaInfo = function(id) return ({[1638] = "Thunder Bluff", [14] = "Durotar", [130] = "Silverpine Forest", [17] = "The Barrens", [44] = "Redridge Mountains"})[id] end}
-LibQuestieDB = {
+local database = {
     Npc = {Get = function(id, field) return field == "name" and ({[3005] = "Mahu", [3556] = "Andrew Hilbert", [42] = "Fixture dropper", [7800] = "Mekgineer Thermaplugg",
         [248200] = "Fizzlefuse", [256733] = "Fritz Fizzle"})[id] or nil end},
     Item = {Get = function(id, field) if field == "npcDrops" then return ({[2598] = {42}, [4411] = {7800}})[id] end end},
 }
+function GetLibQuestieDB() return database end
 harness.Item(2598, "Pattern: Red Linen Robe", 0, 0)
 harness.Item(5771, "Pattern: Red Linen Bag", 0, 0)
 harness.Item(5762, "Red Linen Bag", 62, 0, 780)
@@ -104,10 +103,8 @@ harness.Check("At exactly the training skill the muted Unlearned label sits belo
 harness.Check("Unlearned output uses the regular vendor and auction columns", UI.outputRow:IsVisible()
     and UI.outputRow.vendor:GetText() == addon.Model.Money(35) and UI.outputRow.auction:GetText() == addon.Model.Money(130)
     and UI.market:IsShown() and UI.vendorHeading:IsShown() and UI.auctionHeading:IsShown())
-harness.Check("Trainer detail displays native source and offers a profession trainer map search", SourceValue("Details") == "Visit a mining trainer."
-    and UI.sourceMap:IsVisible() and not UI.create:IsShown() and UI.materialScroll:IsShown() and #mapSearches == 0)
-UI.sourceMap:Click()
-harness.Check("Map opens only on click with the selected profession query", #mapSearches == 1 and mapSearches[1] == "Mining trainer")
+harness.Check("Trainer detail retains the native source when the directory is unavailable", SourceValue("Details") == "Visit a mining trainer."
+    and not UI.sourceTrainers:IsVisible() and not UI.create:IsShown() and UI.materialScroll:IsShown())
 addon.Craft(false); addon.Craft(true)
 harness.Check("Both native crafting paths reject an unlearned recipe", #harness.crafts == 0 and not addon.state.crafting)
 UI.pinRecipe:Click(); UI.showUnlearned:Click(); UI.search:SetText("")
@@ -123,7 +120,7 @@ harness.Check("Unpinning with the filter off hides the unlearned row and restore
     and not UI.recipeButtons[1].icon.desaturated and not UI.sourceScroll:IsShown() and UI.materialScroll:IsShown())
 UI.showUnlearned:Click(); UI.skillSlider:SetValue(#UI.skillSlider.stops + 1); UI.search:SetText("Forge Inscription")
 harness.Check("A native unlearned recipe without a schematic or catalog record shows its own source", #UI.rows == 1
-    and SourceValue("Source") == recipeSourceText[900001] and UI.mapQuery == "where to learn Forge Inscription"
+    and SourceValue("Source") == recipeSourceText[900001]
     and UI.recipeButtons[1].rankValue:GetText() == "—" and not UI.outputRow:IsShown() and UI.recipeButtons[1].requiredSkill:GetText() == "Unlearned")
 UI.search:SetText("Smelt Tin"); UI.pinRecipe:Click()
 harness.recipes[3304].info.learned = true
@@ -175,12 +172,12 @@ local nativeFavorIcon = "|T135725:14:14|t "
 harness.Check("SAF-T Dynamite shows its Favor price in the list and heading, apart from Engineering skill and output sale value",
     UI.recipeButtons[1].requiredSkill:GetText():find(nativeFavorIcon .. "45 Merchant's Favor", 1, true) and UI.sourceHeading:GetText() == "Recipe costs " .. nativeFavorIcon .. "45 Merchant's Favor"
     and SourceValue("Vendor rep") == "No rank listed" and SourceValue("Skill to learn") == "Engineering 25"
-    and SourceValue("Horde vendor") == "Fizzlefuse, The Barrens" and UI.mapQuery == "Fizzlefuse" and UI.outputRow.vendor:GetText() == addon.Model.Money(75))
+    and SourceValue("Horde vendor") == "Fizzlefuse, The Barrens" and UI.outputRow.vendor:GetText() == addon.Model.Money(75))
 harness.Snapshot("unlearned-merchant-favor")
 playerFaction = "Alliance"
 addon.Refresh()
-harness.Check("The Alliance purchase identifies Fritz Fizzle and maps the displayed vendor", SourceValue("Alliance vendor") == "Fritz Fizzle, Redridge Mountains"
-    and not SourceValue("Horde vendor") and UI.mapQuery == "Fritz Fizzle" and UI.sourceMap.label:GetText() == "Find vendor on map")
+harness.Check("The Alliance purchase identifies Fritz Fizzle", SourceValue("Alliance vendor") == "Fritz Fizzle, Redridge Mountains"
+    and not SourceValue("Horde vendor"))
 UI.skillSlider:SetValue(#UI.skillSlider.stops + 1)
 UI.search:SetText("Satchel of Iron Grenades")
 harness.Check("Raising the skill filter above the player's rank keeps the unmet Engineering 165 requirement red",
@@ -206,22 +203,16 @@ harness.prices[5762] = 780
 addon.Refresh()
 UI.pinRecipe:Click()
 harness.Snapshot("unlearned-vendor-recipe")
-UI.sourceMap:Click()
-harness.Check("Vendor map searches for the teaching pattern", mapSearches[2] == "Pattern: Red Linen Bag")
-UI.search:SetText("Red Linen Robe"); UI.sourceMap:Click()
-harness.Check("Dropped pattern marks a regular drop source with the skull and maps the pattern", SourceValue("Drops from") == dropIcon .. "Fixture dropper"
-    and mapSearches[3] == "Pattern: Red Linen Robe")
+UI.search:SetText("Red Linen Robe")
+harness.Check("Dropped pattern marks a regular drop source with the skull", SourceValue("Drops from") == dropIcon .. "Fixture dropper")
 UI.search:SetText("banner")
 harness.Check("Catalog hides the opposite faction spell and chooses a matching acquisition quest", #UI.rows == 1 and UI.selectedRecipe.id == 1229504
-    and SourceValue("Quest"):find("Quest #96102, Durotar", 1, true) and UI.mapQuery == "quest #96102")
-SlashCmdList.MAPSEEK = nil; UI.RefreshList()
-harness.Check("Source information stays available without MapSeek", not UI.sourceMap:IsShown() and UI.sourceScroll:IsShown() and UI.pinRecipe:IsShown())
+    and SourceValue("Quest"):find("Quest #96102, Durotar", 1, true))
+harness.Check("Acquisition details and pinning remain available", UI.sourceScroll:IsShown() and UI.pinRecipe:IsShown())
 UI.showUnlearned:Click()
 UI.search:SetText("Heavy Linen Gloves"); UI.quantity:SetText("2"); UI.create:Click()
 local request = addon.state.craftRequest
 local originalCloseCount = harness.closeCount
-WorldMapFrame = CreateFrame("Frame"); WorldMapFrame:Hide()
-SlashCmdList.MAPSEEK = function(query) mapSearches[#mapSearches + 1] = query; WorldMapFrame:Show() end
-UI.search:SetText("Red Linen Bag"); UI.sourceMap:Click()
-harness.Check("Opening the source map during a batch reveals the map and preserves the native craft", request and request == addon.state.craftRequest
-    and WorldMapFrame:IsShown() and not UI.frame:IsShown() and harness.closeCount == originalCloseCount and #harness.crafts == 1)
+UI.search:SetText("Red Linen Bag")
+harness.Check("Browsing a pinned source during a batch preserves the native craft", request and request == addon.state.craftRequest
+    and UI.sourceScroll:IsVisible() and UI.frame:IsShown() and harness.closeCount == originalCloseCount and #harness.crafts == 1)

@@ -1,6 +1,6 @@
 local addonName, addon = ...
 local Client, UI, Model = addon.Client, addon.UI, addon.Model
-addon.version = "0.7.0"
+addon.version = "0.9.0"
 addon.state = { recipes = {}, query = "", sort = "skill", showUnlearned = false, loading = false, crafting = false }
 local state = addon.state
 local events = CreateFrame("Frame")
@@ -316,7 +316,7 @@ function addon.CloseFinishedCraftSource()
 end
 
 function addon.Open(professionID)
-    if InCombatLockdown() and not state.craftRequest then Message("Open professions after combat."); return end
+    local inCombat = InCombatLockdown()
     Client.RetryMissingItems()
     local professions = Client.Professions()
     local selected
@@ -328,6 +328,7 @@ function addon.Open(professionID)
     local current = Client.OpenInfo()
     if Visible() and selected and state.professionID == selected.id and state.requestedID == selected.id then return end
     if Visible() and selected and state.professionID == selected.id and (state.openFailure or state.browsingProfession) and not state.craftRequest then
+        if inCombat then return end
         OpenLiveProfession(selected.id)
         return
     end
@@ -342,11 +343,17 @@ function addon.Open(professionID)
         addon.Diagnostics.Record("browse-profession-during-craft", {fromProfessionID = state.professionID,
             toProfessionID = selected and selected.id, craftingProfessionID = state.craftRequest.professionID}, state.craftRequest.recipeID)
     end
+    -- A late callback from a pre-combat open must not replace the tab being browsed.
+    if inCombat then
+        openGeneration = openGeneration + 1
+        addon.adoptingNative = false
+    end
     state.query, state.selected, state.recipes = "", nil, {}
     state.craftFailure = nil
     state.professionID = selected and selected.id or nil
-    state.requestedID, state.browsingProfession, state.openFailure = nil, nil, nil
-    state.loading = selected ~= nil and not state.craftRequest
+    state.requestedID, state.openFailure = nil, nil
+    state.browsingProfession = selected ~= nil and (inCombat or state.craftRequest ~= nil)
+    state.loading = selected ~= nil and not state.browsingProfession
     UI.Build()
     UI.search:SetText("")
     UI.recipeScrollOffset = 0
@@ -354,7 +361,7 @@ function addon.Open(professionID)
     UI.frame:Show()
     if not selected then UI.listEmpty:SetText("Learn a profession from a trainer first."); return end
     ProfessionKitDB.lastProfessionID = selected.id
-    if state.craftRequest then
+    if state.browsingProfession then
         addon.Refresh()
     else
         OpenLiveProfession(selected.id)
@@ -378,7 +385,9 @@ function addon.Native()
 end
 
 function addon.Closed()
+    addon.Fishing.HideActions()
     state.showUnlearned = false
+    state.gatheringRecipes = nil
     if not initialized then return end
     if addon.nativeMode or addon.closingFromEvent then return end
     openGeneration = openGeneration + 1
@@ -454,7 +463,6 @@ local function HookNative()
         addon.nativeToggle = ToggleProfessionsBook
         ToggleProfessionsBook = function(...)
             if not ProfessionKitDB.replaceNative or addon.nativeMode then return addon.nativeToggle(...) end
-            if InCombatLockdown() then Message("Open professions after combat."); return end
             if Visible() then UI.frame:Hide() else addon.Open(ProfessionKitDB.lastProfessionID) end
         end
     end
@@ -471,7 +479,7 @@ local function HookNative()
         end
         -- Let the normal profession book appear when it is not opening a live craft session.
         C_Timer.After(0, function()
-            if ShouldReplaceNative() then
+            if ShouldReplaceNative() and not InCombatLockdown() then
                 if addon.cancelledPendingOpen then
                     addon.cancelledPendingOpen = false
                     addon.HideNative()
@@ -549,9 +557,24 @@ local function BuildLauncher()
     button:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
+-- The local watchlist build used the batch pricer's saved-variable names.
+-- Keep its data safe even when the separate addon is disabled on first login.
+local function SeparateWatchlists()
+    for key, house in pairs(ProfessionKitAuctionAnalysis or {}) do
+        if house.snapshots or house.watchlist then
+            ProfessionKitPendingMarkets = ProfessionKitPendingMarkets or {}
+            ProfessionKitPendingMarkets[key] = {analysis = house, history = ProfessionKitDemandHistory and ProfessionKitDemandHistory[key]}
+            ProfessionKitAuctionAnalysis[key] = nil
+            if ProfessionKitDemandHistory then ProfessionKitDemandHistory[key] = nil end
+        end
+    end
+end
+
 local function Initialize()
     if initialized then return end
     ProfessionKitDB = ProfessionKitDB or {}
+    SeparateWatchlists()
+    ProfessionKitDB.auctionViewMode = nil
     ProfessionKitDB.showUnlearned = nil -- Remove the previously saved checkbox preference.
     ProfessionKitRecipeBook = ProfessionKitRecipeBook or {}
     if ProfessionKitDB.replaceNative == nil then ProfessionKitDB.replaceNative = true end
@@ -633,6 +656,11 @@ events:SetScript("OnEvent", function(_, event, firstArgument, secondArgument, th
         return
     end
     if not initialized then return end
+    if event == "PLAYER_ENTERING_WORLD" then
+        addon.Fishing.UpdateCombatWarning(InCombatLockdown())
+        return
+    end
+    if event == "PLAYER_EQUIPMENT_CHANGED" then addon.Fishing.SyncGear(firstArgument) end
     if event == "PLAYER_LOGOUT" then
         ProfessionKitDB.sort = state.sort
     elseif event == "REPLACE_TRADESKILL_ENCHANT" or event == "REPLACE_ENCHANT" then
@@ -661,6 +689,11 @@ events:SetScript("OnEvent", function(_, event, firstArgument, secondArgument, th
         if state.craftRequest then
             addon.Diagnostics.Record("craft-source-closed", {browsedProfessionID = state.professionID}, state.craftRequest.recipeID)
             QueueRefresh()
+            return
+        end
+        if Visible() and (state.browsingProfession or InCombatLockdown()) then
+            state.browsingProfession = true
+            QueueRefresh(event)
             return
         end
         state.craftFailure = nil
@@ -706,12 +739,17 @@ events:SetScript("OnEvent", function(_, event, firstArgument, secondArgument, th
         Client.RecordVendor()
         QueueRefresh(event)
     elseif event == "UNIT_INVENTORY_CHANGED" then
+        if firstArgument == "player" and Visible() and UI.showingFishing then addon.Fishing.Refresh() end
         if firstArgument == "player" and Visible() and state.professionID == 333 then UI.RefreshList() end
     elseif event == "ITEM_DATA_LOAD_RESULT" then
         if Client.ItemDataLoaded(firstArgument, secondArgument) then QueueRefresh(event) end
     elseif event == "SPELL_DATA_LOAD_RESULT" then
         if addon.RecipeSources.SpellLoaded(firstArgument) and secondArgument then QueueRefresh(event) end
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        addon.Fishing.UpdateCombatWarning(true)
+        QueueRefresh(event)
     elseif event == "PLAYER_REGEN_ENABLED" then
+        addon.Fishing.UpdateCombatWarning(false)
         addon.CloseFinishedCraftSource()
         if Visible() then addon.HideNative(); QueueRefresh(event) end
     else
@@ -725,7 +763,7 @@ for _, event in ipairs({"ADDON_LOADED", "PLAYER_LOGOUT", "TRADE_SKILL_SHOW", "TR
     "UI_ERROR_MESSAGE", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN", "REPLACE_TRADESKILL_ENCHANT", "REPLACE_ENCHANT",
     "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "UNIT_INVENTORY_CHANGED",
     "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED", "SPELLS_CHANGED", "SPELL_DATA_LOAD_RESULT", "ITEM_DATA_LOAD_RESULT", "MERCHANT_SHOW", "MERCHANT_UPDATE", "AUCTION_HOUSE_CLOSED",
-    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED"}) do events:RegisterEvent(event) end
+    "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED"}) do events:RegisterEvent(event) end
 
 -- Station proximity can change without a recipe-list event. Refresh station probes
 -- and the selected recipe once per second while visible, without rescanning full lists.
@@ -735,6 +773,9 @@ events:SetScript("OnUpdate", function(_, elapsed)
     elapsedSinceCheck = elapsedSinceCheck + elapsed
     if elapsedSinceCheck < 1 then return end
     elapsedSinceCheck = 0
+    -- Refresh the controls even if lockdown clears after the last combat event.
+    if UI.displayedCombatLockdown ~= InCombatLockdown() then UI.Refresh(); return end
+    if UI.showingFishing then addon.Fishing.UpdateStatus() end
     UI.RefreshStations()
     local recipe = UI.selectedRecipe
     if not recipe or not recipe.learned then return end

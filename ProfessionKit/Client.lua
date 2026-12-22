@@ -1,6 +1,29 @@
-local _, addon = ...
+local addonName, addon = ...
 addon.Client = {}
 local Client = addon.Client
+
+-- Share one optional, versioned view across recipe sources and trainers.
+local questieProvider, questieDatabase
+function Client.QuestieDatabase()
+    if type(GetLibQuestieDB) ~= "function" then return end
+    if questieProvider ~= GetLibQuestieDB then
+        questieProvider, questieDatabase = GetLibQuestieDB, nil
+        local success, database = pcall(questieProvider, 6, addonName)
+        if success and type(database) == "table" then questieDatabase = database end
+    end
+    return questieDatabase
+end
+
+function Client.ItemName(itemID)
+    local name = C_Item.GetItemInfo(itemID)
+    if name then return name end
+    local database = Client.QuestieDatabase()
+    if database and database.Item then
+        local success, value = pcall(database.Item.Get, itemID, "name")
+        if success and value then return value end
+    end
+    Client.RequestMissingItem(itemID)
+end
 
 local neutralAuctioneers = {
     [8661] = true,  -- Beardo, Gadgetzan
@@ -23,9 +46,9 @@ function Client.Professions()
     -- Primary professions, Cooking, Fishing, First Aid, then other skill slots.
     for _, index in ipairs({1, 2, 5, 4, 6, 3, 7}) do
         if slots[index] then
-            local name, icon, rank, maximum, _, _, skillLine = GetProfessionInfo(slots[index])
+            local name, icon, rank, maximum, _, _, skillLine, modifier = GetProfessionInfo(slots[index])
             if name and skillLine and skillLine ~= 3012 then
-                rows[#rows + 1] = { id = skillLine, name = name, icon = icon, rank = rank, maximum = maximum }
+                rows[#rows + 1] = { id = skillLine, name = name, icon = icon, rank = rank, maximum = maximum, bonus = modifier or 0 }
             end
         end
     end
@@ -64,7 +87,7 @@ function Client.WithRefreshItems(refresh, ...)
     return result
 end
 
-local function BagCount(itemID)
+function Client.BagCount(itemID)
     local owned = refreshItems and refreshItems.owned
     if owned and owned[itemID] ~= nil then return owned[itemID] end
     local count = C_Item.GetItemCount(itemID, false, false, false) or 0
@@ -84,13 +107,14 @@ local function AuctionatorPrice(itemID)
     return price
 end
 
-function Client.SaveAuctionQuotes(auctionCutPercent, outputPrices, browsePrices)
-    local quotes = {}
-    for itemID, price in pairs(outputPrices) do
-        quotes[itemID] = {price = price, recordedPrice = AuctionatorPrice(itemID) or browsePrices[itemID]}
-    end
+function Client.SaveAuctionQuotes(auctionCutPercent, outputPrices, targets, observedAt)
     ProfessionKitAuctionQuotes = ProfessionKitAuctionQuotes or {}
-    ProfessionKitAuctionQuotes[auctionCutPercent] = {observedAt = time(), items = quotes}
+    local market = ProfessionKitAuctionQuotes[auctionCutPercent] or {items = {}}
+    for itemID in pairs(targets) do
+        local price = outputPrices[itemID]
+        market.items[itemID] = price and {price = price, recordedPrice = AuctionatorPrice(itemID), observedAt = observedAt} or nil
+    end
+    ProfessionKitAuctionQuotes[auctionCutPercent] = market
 end
 
 function Client.OutputPrice(itemID)
@@ -98,7 +122,7 @@ function Client.OutputPrice(itemID)
     local market = ProfessionKitAuctionQuotes and ProfessionKitAuctionQuotes[refreshItems and refreshItems.auctionCutPercent or Client.AuctionCutPercent()]
     local quote = market and market.items[itemID]
     if not quote then return recorded, age end
-    local daysSinceScan = math.max(0, math.floor((time() - market.observedAt) / 86400))
+    local daysSinceScan = math.max(0, math.floor((time() - (quote.observedAt or market.observedAt)) / 86400))
     -- Auctionator may still have the browse price that preceded the detailed search.
     -- A changed database price or a more recent day supersedes that completed scan.
     if recorded and (recorded ~= quote.recordedPrice or (age and age < daysSinceScan)) then
@@ -228,7 +252,7 @@ local function AddReagent(recipe, byItemID, itemID, required)
         -- unlearned recipes do not need item data, quotes or inventory yet.
         reagent = recipe.learned and Client.Item(itemID) or {}
         reagent.id, reagent.required = itemID, 0
-        if recipe.learned then reagent.owned = BagCount(itemID) end
+        if recipe.learned then reagent.owned = Client.BagCount(itemID) end
         byItemID[itemID] = reagent
         recipe.reagents[#recipe.reagents + 1] = reagent
     end
@@ -312,7 +336,7 @@ end
 local function RefreshReagentValues(recipe)
     local availableFromBags
     for _, reagent in ipairs(recipe.reagents) do
-        reagent.owned = BagCount(reagent.id)
+        reagent.owned = Client.BagCount(reagent.id)
         if reagent.required > 0 then
             availableFromBags = math.min(availableFromBags or math.huge, math.floor(reagent.owned / reagent.required))
         end
@@ -324,7 +348,7 @@ end
 function Client.LoadUnlearnedReagentItems(recipe)
     for _, reagent in ipairs(recipe.reagents) do
         Client.Item(reagent.id, reagent)
-        reagent.owned = BagCount(reagent.id)
+        reagent.owned = Client.BagCount(reagent.id)
     end
 end
 
@@ -426,10 +450,13 @@ function Client.Browse(professionID)
     local seen = {}
     local function ReadCandidates(spells)
         for _, recipeID in ipairs(spells or {}) do
-            if not seen[recipeID] and api.IsRecipeInSkillLine(recipeID, professionID) then
+            if not seen[recipeID] then
                 seen[recipeID] = true
-                local success, recipe = pcall(Client.Recipe, recipeID, skill)
-                if success and recipe then recipes[#recipes + 1] = recipe end
+                local checked, matches = pcall(api.IsRecipeInSkillLine, recipeID, professionID)
+                if checked and matches then
+                    local success, recipe = pcall(Client.Recipe, recipeID, skill)
+                    if success and recipe then recipes[#recipes + 1] = recipe end
+                end
             end
         end
     end
@@ -437,7 +464,9 @@ function Client.Browse(professionID)
         local success, spells = pcall(api.GetProfessionSpells, professionID)
         if success then ReadCandidates(spells) end
     end
-    ReadCandidates(api.GetAllRecipeIDs())
+    -- The browser can open before the client has any trade-skill session.
+    local success, recipeIDs = pcall(api.GetAllRecipeIDs)
+    if success then ReadCandidates(recipeIDs) end
     return recipes
 end
 

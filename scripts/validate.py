@@ -1,10 +1,13 @@
 """Run full-addon workflows in Lua 5.1 and render the actual emitted frame tree."""
 import argparse
+import base64
 import hashlib
 import json
 import math
 import re
 import sys
+import xml.etree.ElementTree as ElementTree
+import zlib
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -44,17 +47,22 @@ def render_scene(scene, destination):
                         0 if "TOP" in anchor else 1 if "BOTTOM" in anchor else 0.5)
             relative_horizontal, relative_vertical = factor(relative_anchor)
             horizontal, vertical = factor(anchor)
-            if widget["kind"] == "EditBox":
+            if widget["kind"] == "EditBox" or (len(widget.get("points", [])) == 2 and anchor == "TOPLEFT"
+                                               and widget["points"][1][0] == "BOTTOMRIGHT" and widget["points"][1][1] == parent_identifier):
                 opposite_point = widget["points"][1]
                 width = parent_width - offset_x + opposite_point[3]
                 height = parent_height + offset_y - opposite_point[4]
+            elif len(widget.get("points", [])) == 2 and anchor == "TOPLEFT" and widget["points"][1][0] == "TOPRIGHT":
+                width = parent_width - offset_x + widget["points"][1][3]
+            if not width and widget["kind"] == "FontString":
+                width = len(widget.get("text", "")) * widget.get("fontSize", 13) * 0.53
             result = (parent_x + parent_width * relative_horizontal + offset_x - width * horizontal,
                       parent_y + parent_height * relative_vertical - offset_y - height * vertical, width, height)
         positions[identifier] = result
         return result
 
     image = Image.new("RGB", (1440, 900), (29, 37, 42))
-    draw = ImageDraw.Draw(image)
+    draw = ImageDraw.Draw(image, "RGBA")
     font_path = Path("C:/Windows/Fonts/georgia.ttf")
     def color(channels, default):
         return tuple(round(channel * 255) for channel in channels[:3]) if channels else default
@@ -104,7 +112,7 @@ def render_scene(scene, destination):
             start_parent, start_x, start_y = widget["startPoint"]
             end_parent, end_x, end_y = widget["endPoint"]
             origin_x, origin_y, _, _ = rectangle(widgets[start_parent])
-            draw.line((origin_x + start_x, origin_y - start_y, origin_x + end_x, origin_y - end_y), fill=color(widget.get("lineColor"), (255, 209, 0)), width=widget["thickness"])
+            draw.line((origin_x + start_x, origin_y - start_y, origin_x + end_x, origin_y - end_y), fill=color(widget.get("lineColor"), (255, 209, 0)), width=max(1, round(widget["thickness"])))
         if widget["kind"] == "Texture" and widget.get("atlas", "").startswith("Professions-Icon-Skill-"):
             atlas = widget["atlas"]
             levels = 3 if atlas.endswith("High") else 2 if atlas.endswith("Medium") else 1
@@ -137,7 +145,10 @@ def render_scene(scene, destination):
         elif widget.get("texture") == r"Interface\Minimap\MiniMap-TrackingBorder":
             draw.ellipse((x + 5, y + 3, x + 29, y + 27), outline=(200, 166, 92), width=2)
         elif widget["kind"] == "Texture" and widget.get("lineColor"):
-            draw.rectangle((x, y, x + width - 1, y + height - 1), fill=color(widget["lineColor"], (255, 209, 0)))
+            channels = widget["lineColor"]
+            draw.rectangle((x, y, x + width - 1, y + height - 1), fill=tuple(round(channel * 255) for channel in channels))
+        elif widget["kind"] == "Texture" and widget.get("lineColor"):
+            draw.rectangle((x, y, x + width - 1, y + height - 1), fill=color(widget["lineColor"], (255, 255, 255)))
         elif widget["kind"] == "Texture" and width:
             draw.rounded_rectangle((x, y, x + width, y + height), radius=4, fill=(82, 106, 116), outline=(137, 157, 153))
             draw.line((x + width * .2, y + height * .7, x + width * .7, y + height * .2), fill=(193, 211, 199), width=3)
@@ -197,11 +208,11 @@ def render_scene(scene, destination):
                 image.paste(layer.crop(clip_box), clip_box)
             clip_box = next_clip
             layer = image.copy() if clip_box else image
-            draw = ImageDraw.Draw(layer)
+            draw = ImageDraw.Draw(layer, "RGBA")
         draw_widget(widget, layer, draw)
     if clip_box:
         image.paste(layer.crop(clip_box), clip_box)
-    draw = ImageDraw.Draw(image)
+    draw = ImageDraw.Draw(image, "RGBA")
     draw.text((160, 835), "LAYOUT PREVIEW · Native artwork approximated · Placeholder item icons · Simulated inventory and prices", font=ImageFont.truetype(str(font_path), 12), fill=(170, 185, 190))
     image.save(destination)
 
@@ -217,6 +228,8 @@ def load_addon(replace_native=None, saved_variables=None, auction_quotes=None, a
     addon = runtime.globals().ProfessionKitAddon
     manifest = (PROJECT / "ProfessionKit/ProfessionKit.toc").read_text(encoding="utf-8")
     character_variables = re.search(r"^## SavedVariablesPerCharacter: (.+)$", manifest, re.MULTILINE)
+    assert character_variables and "ProfessionKitFishingGear" in character_variables[1].split(", ")
+    assert "ProfessionKitFishingPole" in character_variables[1].split(", ")
     if auction_quotes is not None:
         assert character_variables and "ProfessionKitAuctionQuotes" in character_variables[1].split(", ")
         runtime.globals().ProfessionKitAuctionQuotes = runtime.table_from(auction_quotes, recursive=True)
@@ -233,10 +246,55 @@ def load_addon(replace_native=None, saved_variables=None, auction_quotes=None, a
     return runtime
 
 
+def load_questie_database(runtime, directory):
+    """Replay the installed Forever addon with its own API, corrections and zone data."""
+    import cbor2
+
+    manifest = (directory / "QuestieDB_Forever.toc").read_text(encoding="utf-8-sig").splitlines()
+    metadata = dict(line[3:].split(": ", 1) for line in manifest if line.startswith("## ") and ": " in line)
+
+    # Keep arbitrary binary strings base64-encoded across LuaRuntime's UTF-8 boundary.
+    def decompress(encoded, method):
+        assert method == 1
+        data = base64.b64decode(encoded)
+        return base64.b64encode(zlib.decompress(data)).decode("ascii")
+
+    def deserialize(encoded):
+        return runtime.table_from(cbor2.loads(base64.b64decode(encoded)), recursive=True)
+
+    client = runtime.globals()
+    client.readMetadata = lambda name, key: metadata.get(key) if name == "QuestieDB" else None
+    client.deserialize = deserialize
+    client.decompress = decompress
+    runtime.execute("""
+        C_AddOns.GetAddOnMetadata = function(name, key) return readMetadata(name, key) end
+        C_EncodingUtil = {DecodeBase64 = function(text) return text end, DecompressString = decompress, DeserializeCBOR = deserialize}
+        function UnitFactionGroup() return "Alliance" end
+        function UnitClassBase() return "DRUID", 11 end
+        function UnitRace() return "Night Elf", "NightElf", 4 end
+        function UnitClass() return "Druid", "DRUID", 11 end
+        function GetLocale() return "enUS" end
+        bit = {band = function(left, right)
+            local result, place = 0, 1
+            while left > 0 and right > 0 do
+                if left % 2 == 1 and right % 2 == 1 then result = result + place end
+                left, right, place = math.floor(left / 2), math.floor(right / 2), place * 2
+            end
+            return result
+        end}
+    """)
+    namespace = runtime.table()
+    for filename in manifest:
+        if filename.endswith(".lua") and not filename.startswith("#"):
+            source = (directory / filename.replace("\\", "/")).read_text(encoding="utf-8-sig")
+            runtime.execute(source, "QuestieDB", namespace)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="Run the workflow and write the report and previews.")
     parser.add_argument("--output-directory", type=Path, default=PROJECT / "artifacts")
+    parser.add_argument("--addons-directory", type=Path, help="Replay Baganator, Syndicator, Auctionator Selling and QuestieDB from the installed AddOns folder (read-only).")
     parser.add_argument("--auctionator-directory", type=Path, help="Also replay the installed Auctionator API and database code (read-only).")
     parser.add_argument("--auctionator-settings", type=Path, help="Auctionator.lua settings to read for the real database replay.")
     arguments = parser.parse_args()
@@ -249,6 +307,11 @@ def main():
     runtime = load_addon()
     preferences_runtime = load_addon(replace_native=False)
     camping_runtime = load_addon()
+    gathering_runtime = load_addon()
+    fishing_runtime = load_addon()
+    fishing_reload = load_addon()
+    bags_runtime = load_addon()
+    trainers_runtime = load_addon()
     recipe_ranking_runtime = load_addon()
     recipe_controls_runtime = load_addon(saved_variables={"replaceNative": True})
     background_runtime = load_addon()
@@ -256,6 +319,7 @@ def main():
     navigation_runtime = load_addon()
     unlearned_runtime = load_addon()
     refresh_runtime = load_addon()
+    auction_runtime = load_addon()
     success = True
     error = None
     try:
@@ -266,6 +330,31 @@ def main():
         refresh_runtime.execute((PROJECT / "validation/refresh_activity.lua").read_text(encoding="utf-8"))
         preferences_runtime.execute((PROJECT / "validation/preferences.lua").read_text(encoding="utf-8"))
         camping_runtime.execute((PROJECT / "validation/camping.lua").read_text(encoding="utf-8"))
+        gathering_runtime.execute((PROJECT / "validation/gathering.lua").read_text(encoding="utf-8"))
+        secure_templates = PROJECT / "reference/SecureTemplates.lua"
+        if secure_templates.is_file():
+            fishing_runtime.globals().Harness.secureTemplates = secure_templates.read_text(encoding="utf-8-sig")
+        fishing_workflow = (PROJECT / "validation/fishing.lua").read_text(encoding="utf-8")
+        binding = ElementTree.parse(PROJECT / "ProfessionKit/Bindings.xml").find("Binding[@header='PROFESSIONKIT']")
+        assert binding is not None and binding.get("category") == "ADDONS"
+        for session in (fishing_runtime, fishing_reload):
+            session.globals().Harness.swapBinding = binding.attrib["name"]
+        fishing_runtime.execute(fishing_workflow)
+        saved_gear = plain(fishing_runtime.globals().Harness.savedFishingGear)
+        fishing_reload.globals().ProfessionKitFishingGear = fishing_reload.table_from(saved_gear, recursive=True)
+        fishing_reload.globals().ProfessionKitFishingPole = fishing_runtime.globals().Harness.savedFishingPole
+        fishing_reload.globals().Harness.savedSwapMacro = fishing_reload.table_from(plain(fishing_runtime.globals().Harness.savedSwapMacro))
+        fishing_reload.globals().Harness.secureTemplates = fishing_runtime.globals().Harness.secureTemplates
+        fishing_reload.execute(fishing_workflow)
+        bags_runtime.execute((PROJECT / "validation/tool_markers.lua").read_text(encoding="utf-8"))
+        if arguments.addons_directory:
+            installed = arguments.addons_directory.resolve()
+            bags_runtime.globals().BaganatorDirectory = (installed / "Baganator").as_posix()
+            bags_runtime.globals().AuctionatorDirectory = (installed / "Auctionator").as_posix()
+            load_questie_database(trainers_runtime, installed / "QuestieDB")
+            bags_runtime.execute((PROJECT / "validation/baganator.lua").read_text(encoding="utf-8"))
+            bags_runtime.execute((PROJECT / "validation/auction_tools.lua").read_text(encoding="utf-8"))
+            trainers_runtime.execute((PROJECT / "validation/trainers.lua").read_text(encoding="utf-8"))
         recipe_ranking_runtime.execute((PROJECT / "validation/recipe_ranking.lua").read_text(encoding="utf-8"))
         recipe_ranking_runtime.execute((PROJECT / "validation/craft_margin.lua").read_text(encoding="utf-8"))
         recipe_controls_runtime.execute((PROJECT / "validation/recipe_controls.lua").read_text(encoding="utf-8"))
@@ -322,9 +411,10 @@ def main():
         """)
         for check in plain(navigation_reload.globals().Harness.checks):
             runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
-        for open_from_menu in (False, True):
+        for open_from_menu, in_combat in ((False, False), (True, False), (False, True), (True, True)):
             first_open_runtime = load_addon()
             first_open_runtime.globals().Harness.openFromMenu = open_from_menu
+            first_open_runtime.globals().Harness.combat = in_combat
             first_open_runtime.execute((PROJECT / "validation/first_open.lua").read_text(encoding="utf-8"))
             for check in plain(first_open_runtime.globals().Harness.checks):
                 runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
@@ -342,20 +432,12 @@ def main():
         """)
         for check in plain(reload_runtime.globals().Harness.checks):
             runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
-        auction_runtime = load_addon()
         if arguments.auctionator_directory:
             auction_runtime.globals().AuctionatorDirectory = arguments.auctionator_directory.as_posix()
         auction_runtime.execute((PROJECT / "validation/auction_refresh.lua").read_text(encoding="utf-8"))
-        auction_reload = load_addon(saved_variables=plain(auction_runtime.globals().ProfessionKitDB),
-                                   auction_quotes=plain(auction_runtime.globals().ProfessionKitAuctionQuotes),
-                                   auction_analysis=plain(auction_runtime.globals().ProfessionKitAuctionAnalysis),
-                                   demand_history=plain(auction_runtime.globals().ProfessionKitDemandHistory))
+        auction_reload = load_addon(saved_variables={"auctionViewMode": "batch"}, auction_analysis={"Alliance/5": {"completedAt": 1234}})
         auction_reload.globals().ProfessionKitRecipeBook = auction_reload.table_from(plain(auction_runtime.globals().ProfessionKitRecipeBook), recursive=True)
         auction_reload.execute("""
-            Harness.professions[1].rank = 240
-            Harness.Item(7911, "Truesilver Ore", 500, 92, 2826)
-            Harness.Item(6037, "Truesilver Bar", 1250, 0, 3076)
-            Harness.Recipe(10098, 186, "Smelt Truesilver", 6037, 2, 250, 1, {{7911, 1}})
             Harness.Event("ADDON_LOADED", "ProfessionKit")
             AuctionHouseFrame = CreateFrame("Frame", nil, UIParent)
             AuctionHouseFrame.Tabs = {CreateFrame("Button", nil, AuctionHouseFrame)}
@@ -365,56 +447,13 @@ def main():
                 GetButton = function() return tabButton end,
                 SetSelected = function() ProfessionKitAuctionPanel:Show() end,
             } end
-            UnitFactionGroup = function() return "Horde" end
             Auctionator.API.v1.RegisterForDBUpdate = function() end
             C_AuctionHouse = {SearchForItemKeys = function() error("Unexpected auction search on open") end}
             Harness.Event("AUCTION_HOUSE_SHOW")
             tabButton:Click()
-            local auctionPanel = ProfessionKitAuctionPanel
-            local restoredBar
-            for _, result in ipairs(auctionPanel.results) do
-                if result.recipe.outputID == 6037 then restoredBar = result end
-            end
-            Harness.Check("A fresh UI session opens the saved batch view with its detailed ask and timestamp",
-                auctionPanel.batchButton:GetChecked() and restoredBar and restoredBar.unitSalePrice == 4239
-                    and auctionPanel.analysisTime:GetText():find(date("%b %d, %Y %H:%M", auctionPanel.market.completedAt), 1, true))
-            local comparisonLine
-            local originalAddLine = GameTooltip.AddLine
-            GameTooltip.AddLine = function(self, text, ...)
-                if text:find("Last comparison", 1, true) then comparisonLine = text end
-                return originalAddLine(self, text, ...)
-            end
-            for _, row in ipairs(auctionPanel.rows) do
-                if row.result == restoredBar and restoredBar then row:Run("OnEnter") end
-            end
-            GameTooltip.AddLine = originalAddLine
-            Harness.Check("The saved batch tooltip restores the comparison date at this auction house without a scan",
-                comparisonLine and comparisonLine:find(date("!%b %d, %Y", auctionPanel.market.completedAt), 1, true) ~= nil)
-            auctionPanel:Hide()
-            local market = auctionPanel.market
-            local history = ProfessionKitDemandHistory["Horde/5"][6037]
-            local day = math.floor(market.completedAt / 86400)
-            history.days = {[day] = {moved = {[68] = 20, [73] = 5, [75] = 32, [97] = 40, [473] = 1}, comparisonPrices = {[473] = 2}}}
-            history.lastBook = {[4239] = {10, 10}}
-            market.demand[6037] = nil
-            tabButton:Click()
-            local estimate = market.demand[6037]
-            Harness.Check("Reopening a formerly unknown estimate restores all 98 units across prices without inventing partial fills",
-                estimate and estimate.comparisons == 2 and estimate.units == 98 and estimate.competition == 10
-                    and estimate.partialFills == 0 and estimate.disappeared == 0)
-            auctionPanel:Hide()
-            ProfessionKitAddon.Open(186)
-            Harness.Advance(1)
-            local ui = ProfessionKitAddon.UI
-            ui.search:SetText("Smelt Truesilver")
-            Harness.Advance(0.3)
-            Harness.Check("A fresh UI session restores the detailed Truesilver total from character settings",
-                ui.batchTotals.auction:GetText() == ProfessionKitAddon.Model.Money(389988))
-            Harness.prices[6037] = 4500
-            Harness.Event("TRADE_SKILL_LIST_UPDATE")
-            Harness.Advance(0.3)
-            Harness.Check("A newer Auctionator price replaces the saved detailed price in the crafting total",
-                ui.batchTotals.auction:GetText() == ProfessionKitAddon.Model.Money(414000))
+            local panel = ProfessionKitAuctionPanel
+            Harness.Check("An old batch preference opens the recipe list without restoring analysis or requesting prices",
+                panel.resultsFrame:IsVisible() and not ProfessionKitDB.auctionViewMode and not panel.market and not panel.analysisButton)
         """)
         for check in plain(auction_reload.globals().Harness.checks):
             runtime.globals().Harness.Check(check["name"], check["passed"], check["detail"])
@@ -430,21 +469,26 @@ def main():
         error = str(exception)
     harness = runtime.globals().Harness
     report = plain(harness.result) if success else {"checks": plain(harness.checks), "error": error}
+    if not success:
+        report["checks"].extend(plain(auction_runtime.globals().Harness.checks))
     # Include partial workflow results on failure so the report cannot say every
     # check passed while omitting the session that actually failed.
-    for session in (preferences_runtime, camping_runtime, recipe_ranking_runtime, recipe_controls_runtime, background_runtime, enchanting_runtime, navigation_runtime, unlearned_runtime, refresh_runtime):
+    for session in (preferences_runtime, camping_runtime, gathering_runtime, fishing_runtime, fishing_reload, bags_runtime, trainers_runtime, recipe_ranking_runtime, recipe_controls_runtime, background_runtime, enchanting_runtime, navigation_runtime, unlearned_runtime, refresh_runtime):
         report["checks"].extend(plain(session.globals().Harness.checks))
+    if arguments.addons_directory:
+        report["trainerCoverage"] = plain(trainers_runtime.globals().Harness.trainerCoverage)
     report["timestamp"] = datetime.now(timezone.utc).isoformat()
     report["passed"] = success
     report["sourceHashes"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (PROJECT / "ProfessionKit").iterdir() if path.is_file()}
     (arguments.output_directory / "integration-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    for session in (harness, preferences_runtime.globals().Harness, camping_runtime.globals().Harness, recipe_ranking_runtime.globals().Harness, recipe_controls_runtime.globals().Harness, enchanting_runtime.globals().Harness, navigation_runtime.globals().Harness, unlearned_runtime.globals().Harness):
+    for session in (harness, preferences_runtime.globals().Harness, camping_runtime.globals().Harness, gathering_runtime.globals().Harness, fishing_runtime.globals().Harness, trainers_runtime.globals().Harness, recipe_ranking_runtime.globals().Harness, recipe_controls_runtime.globals().Harness, enchanting_runtime.globals().Harness, navigation_runtime.globals().Harness, unlearned_runtime.globals().Harness, auction_runtime.globals().Harness):
         for name, scene in session.snapshots.items():
             converted = plain(scene)
             (arguments.output_directory / f"{name}.json").write_text(json.dumps(converted, indent=2, ensure_ascii=False), encoding="utf-8")
             render_scene(converted, arguments.output_directory / f"{name}.png")
     passed = sum(check["passed"] for check in report["checks"])
-    print(f"{passed}/{len(report['checks'])} workflow checks passed. Report: {arguments.output_directory / 'integration-report.json'}")
+    status = "Workflow passed" if success else "Workflow failed"
+    print(f"{status}. {passed}/{len(report['checks'])} completed checks passed. Report: {arguments.output_directory / 'integration-report.json'}")
     if error:
         print(error)
     return 0 if success else 1

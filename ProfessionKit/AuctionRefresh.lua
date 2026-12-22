@@ -1,17 +1,54 @@
 local _, addon = ...
 local auctionEvents = CreateFrame("Frame")
-local button, scan, ownQuery, available
+local button, fullScanButton, scan, ownQuery, available
 local panel
-local buttonLabel = "Refresh profession prices"
-local analysisLabel = "Refresh analysis"
+local buttonLabel = "Professions scan"
+local fullScanLabel = "Auctionator full scan"
 local batchSize = 80
-local lastResult, browseBusyUntil
+local lastResult, browseBusyUntil, visit
 
 local function MarketKey(auctionCutPercent)
     return UnitFactionGroup("player") .. "/" .. auctionCutPercent
 end
 
-local function CollectItems()
+-- One owner of the AH request queue, even when a separate tab requests a
+-- subset of recipes. The requesting addon owns its analysis and persistence.
+local companion
+local Auction = {
+    AuctionCutPercent = addon.Client.AuctionCutPercent, AuctionPrice = addon.Client.AuctionPrice,
+    WithRefreshItems = addon.Client.WithRefreshItems, RequestMissingItem = addon.Client.RequestMissingItem,
+    BagCount = addon.Client.BagCount, Recipes = addon.AuctionPanel.Recipes, PriceTiers = addon.AuctionListings.PriceTiers,
+    CraftMargin = addon.Model.CraftMargin, Money = addon.Model.Money, Duration = addon.Model.Duration,
+    Record = addon.Diagnostics.Record, MarketKey = MarketKey,
+}
+ProfessionKitAuction = Auction
+
+function Auction.RegisterTab(callbacks)
+    companion = callbacks
+    if available then companion.Attach(LibStub("LibAHTab-1-0")) end
+end
+
+local function Progress(text)
+    if not scan.recipes then panel.status:SetText(text) end
+    scan.progress = text
+    if companion then companion.Progress(text) end
+end
+
+local function SetBusy(scope, recipes, automatic)
+    panel.busy = scope ~= nil
+    button:SetEnabled(not scope or scope == "prices" or automatic == true)
+    button:SetText(automatic and "Stop refresh" or scope == "prices" and "Stop scan" or buttonLabel)
+    fullScanButton:SetEnabled(not scope)
+    fullScanButton:SetText(scope == "auctionator" and "Scanning..." or fullScanLabel)
+    if scope == "prices" then
+        panel.resultsFrame:Hide()
+    elseif panel:IsVisible() then
+        addon.AuctionPanel.RenderMargins(panel)
+    end
+    if companion then companion.ScanState(scope, recipes, automatic, lastResult) end
+end
+
+local function CollectItems(recipes)
     local started = GetTime()
     local targets, categories, keys, baseKeys = {}, {}, {}, {}
     local faction = UnitFactionGroup("player")
@@ -23,7 +60,7 @@ local function CollectItems()
             categories[classID .. "/" .. subClassID] = {classID = classID, subClassID = subClassID}
         else
             local key = C_AuctionHouse.MakeItemKey(itemID)
-            keys[#keys + 1] = key
+            if not recipes then keys[#keys + 1] = key end
             baseKeys[itemID] = key
         end
     end
@@ -40,48 +77,57 @@ local function CollectItems()
         end
     end
 
-    for _, profession in ipairs(addon.Client.Professions()) do
-        if C_TradeSkillUI.GetProfessionSpells then
-            local ok, spells = pcall(C_TradeSkillUI.GetProfessionSpells, profession.id)
-            if ok then
-                for _, recipeID in ipairs(spells or {}) do IncludeSchematic(recipeID) end
-            end
+    if recipes then
+        -- Ordinary commodities need only their listing query. Equipment still
+        -- needs a category lookup to discover actual item keys.
+        for _, recipe in ipairs(recipes) do
+            Include(recipe.outputID)
+            for _, reagent in ipairs(recipe.reagents) do Include(reagent.id) end
         end
-        for recipeID, entry in pairs(addon.recipeCatalog[profession.id] or {}) do
-            if not entry.faction or entry.faction == faction then
-                Include(entry.creates)
-                if not entry.bound then Include(entry.teach) end
-                IncludeSchematic(recipeID)
+    else
+        for _, profession in ipairs(addon.Client.Professions()) do
+            if C_TradeSkillUI.GetProfessionSpells then
+                local ok, spells = pcall(C_TradeSkillUI.GetProfessionSpells, profession.id)
+                if ok then
+                    for _, recipeID in ipairs(spells or {}) do IncludeSchematic(recipeID) end
+                end
             end
-        end
-        for _, recipe in ipairs(ProfessionKitRecipeBook[profession.id] or {}) do
-            if not recipe.bound and not recipe.isEnchant then Include(recipe.outputID) end
-            for _, reagent in ipairs(recipe.reagents or {}) do Include(reagent.id) end
-            IncludeSchematic(recipe.id)
+            for recipeID, entry in pairs(addon.recipeCatalog[profession.id] or {}) do
+                if not entry.faction or entry.faction == faction then
+                    Include(entry.creates)
+                    if not entry.bound then Include(entry.teach) end
+                    IncludeSchematic(recipeID)
+                end
+            end
+            for _, recipe in ipairs(ProfessionKitRecipeBook[profession.id] or {}) do
+                if not recipe.bound and not recipe.isEnchant then Include(recipe.outputID) end
+                for _, reagent in ipairs(recipe.reagents or {}) do Include(reagent.id) end
+                IncludeSchematic(recipe.id)
+            end
         end
     end
     local filters, count = {}, 0
     for _, category in pairs(categories) do filters[#filters + 1] = category end
     for _ in pairs(targets) do count = count + 1 end
     return {targets = targets, count = count, filters = filters, keys = keys, cheapestGear = {}, nextKey = 1, auctionCutPercent = addon.Client.AuctionCutPercent(),
-        baseKeys = baseKeys, verified = {}, listedKeys = {}, quantities = {}, lowestAsks = {}, outputBooks = {},
+        baseKeys = baseKeys, verified = {}, listedKeys = {}, quantities = {}, recipes = recipes, outputBooks = {},
         expirySources = {seconds = 0, timeBand = 0, unknown = 0},
         found = 0, requests = 0, started = started, deadline = GetTime() + 30}
 end
 
-local function Finish(reason, completedMarket, detailedOnly)
+local function Finish(reason, completedMarket)
     if not scan then return end
     local finished = scan
     scan = nil
     auctionEvents:SetScript("OnUpdate", nil)
-    detailedOnly = detailedOnly or {}
     local outputPrices = completedMarket and completedMarket.outputPrices or {}
     if completedMarket then
-        addon.Client.SaveAuctionQuotes(finished.auctionCutPercent, outputPrices, finished.verified)
+        addon.Client.SaveAuctionQuotes(finished.auctionCutPercent, outputPrices, finished.targets, completedMarket.completedAt)
+        companion.Save(finished, completedMarket)
     end
     for _, recipes in pairs(ProfessionKitRecipeBook) do
         for _, recipe in ipairs(recipes) do
-            if (finished.verified[recipe.outputID] or outputPrices[recipe.outputID])
+            if (finished.verified[recipe.outputID] or (completedMarket and finished.targets[recipe.outputID]))
                 and not recipe.bound and not recipe.isEnchant and recipe.learned ~= false then
                 recipe.auction, recipe.age = addon.Client.OutputPrice(recipe.outputID)
                 addon.Model.PriceRecipe(recipe)
@@ -95,36 +141,31 @@ local function Finish(reason, completedMarket, detailedOnly)
     end
     local elapsed = GetTime() - finished.started
     local withoutListing, unconfirmed
-    if not reason then
+    if reason then
+        lastResult = ("%s. Stopped after %.1fs."):format(reason, elapsed)
+    elseif finished.recipes then
+        for _ in pairs(outputPrices) do finished.found = finished.found + 1 end
+        withoutListing = finished.count - finished.found
+        lastResult = ("%d %s refreshed in %.1fs. %d of %d items have buyouts."):format(
+            #finished.recipes, #finished.recipes == 1 and "market" or "markets", elapsed, finished.found, finished.count)
+    else
         local listed = 0
         for _ in pairs(finished.listedKeys) do listed = listed + 1 end
-        for itemID in pairs(finished.lowestAsks) do
-            if not finished.listedKeys[itemID] then listed = listed + 1 end
-        end
-        withoutListing, unconfirmed = finished.count - listed, listed - finished.found - #detailedOnly
+        withoutListing, unconfirmed = finished.count - listed, listed - finished.found
         lastResult = ("%d items checked in %.1fs. %d prices confirmed, %d without a priced listing, %d unconfirmed."):format(
-            finished.count, elapsed, finished.found + #detailedOnly, withoutListing, unconfirmed)
+            finished.count, elapsed, finished.found, withoutListing, unconfirmed)
+    end
+    SetBusy()
+    if finished.recipes then
+        if reason and not finished.automatic then companion.Message(reason .. ". Previous prices kept.") end
     else
-        lastResult = ("%s. %d of %d prices confirmed before stopping (%.1fs)."):format(reason, finished.found, finished.count, elapsed)
+        panel.summary:SetText(lastResult)
+        if reason then panel.status:SetText("Refresh stopped") end
     end
-    if completedMarket then
-        completedMarket.summary = lastResult
-        ProfessionKitAuctionAnalysis = ProfessionKitAuctionAnalysis or {}
-        ProfessionKitAuctionAnalysis[finished.marketKey] = completedMarket
-        panel.market, panel.pendingNames, panel.page = completedMarket, {}, 1
-    end
-    button:SetText(buttonLabel)
-    button:SetEnabled(true)
-    panel.analysisButton:SetText(analysisLabel)
-    panel.analysisButton:SetEnabled(true)
-    panel.summary:SetText(lastResult)
-    if panel:IsVisible() then addon.AuctionPanel.RenderMargins(panel) end
-    if reason then panel.status:SetText(finished.analyzeMarket and "Analysis stopped" or "Refresh stopped") end
-    if not reason and finished.analyzeMarket then lastResult = panel.status:GetText() .. ". " .. lastResult end
-    addon.Diagnostics.Record("auction-refresh", {message = lastResult, analyzeMarket = finished.analyzeMarket, phase = finished.phase, requested = finished.count,
-        verified = finished.found + #detailedOnly, detailedOnly = detailedOnly, withoutListing = withoutListing,
-        unconfirmed = unconfirmed, requests = finished.requests, seconds = elapsed})
-    DEFAULT_CHAT_FRAME:AddMessage("|cff6bcbbaProfessionKit:|r " .. lastResult)
+    addon.Diagnostics.Record("auction-refresh", {message = lastResult, scope = finished.scope, automatic = finished.automatic,
+        phase = finished.phase, requested = finished.count, verified = finished.found,
+        withoutListing = withoutListing, unconfirmed = unconfirmed, requests = finished.requests, seconds = elapsed})
+    if not finished.automatic then DEFAULT_CHAT_FRAME:AddMessage("|cff6bcbbaProfessionKit:|r " .. lastResult) end
     addon.Refresh({["auction-refresh"] = true})
 end
 
@@ -144,39 +185,35 @@ local function RunListingWork(active, work, complete)
         lastFrame = GetTime()
         steps = 0
         deadline = debugprofilestop and debugprofilestop() + sliceMilliseconds
-        local success, result, details = coroutine.resume(worker, Checkpoint)
+        local success, result = coroutine.resume(worker, Checkpoint)
         if scan ~= active then return end
         if not success then
             Finish("Could not process auction listings")
             error(result, 0)
         elseif coroutine.status(worker) == "dead" then
             auctionEvents:SetScript("OnUpdate", nil)
-            complete(result, details)
+            complete(result)
         end
     end
     auctionEvents:SetScript("OnUpdate", Resume)
     Resume()
 end
 
-local function CompleteAnalysis(active)
+local function CompleteListings(active)
     active.phase = "calculating"
-    panel.status:SetText("Calculating batches and demand")
+    Progress("Comparing listings")
     local completedAt = time()
     RunListingWork(active, function(checkpoint)
-        local tiers, outputPrices, browsePrices, detailedOnly = {}, {}, {}, {}
+        local tiers, outputPrices = {}, {}
         for itemID, quantities in pairs(active.quantities) do
             checkpoint()
-            tiers[itemID] = addon.AuctionBatches.PriceTiers(quantities, checkpoint)
-            if next(quantities) then
-                outputPrices[itemID] = active.lowestAsks[itemID]
-                browsePrices[itemID] = active.verified[itemID]
-                if not active.verified[itemID] then detailedOnly[#detailedOnly + 1] = itemID end
-            end
+            tiers[itemID] = addon.AuctionListings.PriceTiers(quantities, checkpoint)
+            if tiers[itemID][1] then outputPrices[itemID] = tiers[itemID][1].price end
         end
-        local demand = addon.AuctionDemand.Complete(active, outputPrices, completedAt, checkpoint)
-        return {completedAt = completedAt, outputPrices = outputPrices, browsePrices = browsePrices, tiers = tiers, demand = demand}, detailedOnly
-    end, function(market, detailedOnly)
-        Finish(nil, market, detailedOnly)
+        local demand = companion.Analyze(active, outputPrices, completedAt, checkpoint)
+        return {completedAt = completedAt, outputPrices = outputPrices, tiers = tiers, demand = demand}
+    end, function(market)
+        Finish(nil, market)
     end)
 end
 
@@ -187,7 +224,7 @@ local function DatabaseUpdated()
         if scan.categorySearch then
             -- An equipment item can have multiple levels and random suffixes across pages.
             -- Recheck its cheapest actual key in the final batches so Auctionator's base-ID price is current.
-            for _, cheapest in pairs(scan.cheapestGear) do
+            for _, cheapest in pairs(not scan.recipes and scan.cheapestGear or {}) do
                 scan.keys[#scan.keys + 1] = cheapest.key
             end
             scan.categorySearch = false
@@ -206,7 +243,7 @@ local function DatabaseUpdated()
         scan.phase = "more"
     end
     scan.deadline = GetTime() + 30
-    panel.summary:SetText(("%d prices confirmed, %d items requested"):format(scan.found, scan.count))
+    if not scan.recipes then panel.summary:SetText(("%d prices confirmed, %d items requested"):format(scan.found, scan.count)) end
 end
 
 local function ReceiveResults(addedResults)
@@ -240,7 +277,7 @@ end
 local function NextRequest()
     if scan.phase == "more" then
         scan.page = scan.page + 1
-        panel.status:SetText(("%s, page %d"):format(scan.stage, scan.page))
+        Progress(("%s, page %d"):format(scan.stage, scan.page))
         return C_AuctionHouse.RequestMoreBrowseResults
     end
     scan.page = 1
@@ -249,7 +286,7 @@ local function NextRequest()
         scan.filters = {}
         scan.categorySearch = true
         scan.stage = "Checking equipment listings"
-        panel.status:SetText(scan.stage .. ", page 1")
+        Progress(scan.stage .. ", page 1")
         return C_AuctionHouse.SendBrowseQuery, {searchString = "", sorts = {}, filters = {}, itemClassFilters = filters}
     end
     local first = scan.firstVariant or 1
@@ -257,7 +294,7 @@ local function NextRequest()
     local total = math.ceil((#scan.keys - first + 1) / batchSize)
     local action = scan.firstVariant and "Verifying equipment prices" or "Checking profession items"
     scan.stage = ("%s, batch %d of %d"):format(action, batch, total)
-    panel.status:SetText(scan.stage)
+    Progress(scan.stage)
     local keys = {}
     scan.batchItems, scan.batchPrices = {}, {}
     for index = scan.nextKey, math.min(scan.nextKey + batchSize - 1, #scan.keys) do
@@ -284,7 +321,7 @@ local function ReceiveListings(result)
     local active = scan
     active.phase = "readingListings"
     RunListingWork(active, function(checkpoint)
-        return addon.AuctionBatches.ReadListings(active, key, commodity, checkpoint)
+        return addon.AuctionListings.ReadListings(active, key, commodity, checkpoint)
     end, function(unchanged)
         if not unchanged then Finish("Auction listings changed while reading"); return end
         active.listingIndex = active.listingIndex + 1
@@ -300,11 +337,11 @@ local function Advance(active)
         return
     end
     if scan.phase == "next" and scan.nextKey > #scan.keys and #scan.filters == 0 then
-        if not scan.analyzeMarket then Finish(); return end
-        scan.listingKeys = addon.Client.WithRefreshItems(addon.AuctionBatches.ListingKeys, scan)
+        if not scan.recipes then Finish(); return end
+        scan.listingKeys = addon.AuctionListings.Keys(scan)
         scan.listingIndex, scan.phase = 1, "nextListing"
     end
-    if scan.phase == "nextListing" and scan.listingIndex > #scan.listingKeys then CompleteAnalysis(active); return end
+    if scan.phase == "nextListing" and scan.listingIndex > #scan.listingKeys then CompleteListings(active); return end
     if GetTime() >= scan.deadline then
         Finish("Timed out waiting for the AH or Auctionator")
         return
@@ -316,7 +353,7 @@ local function Advance(active)
             scan.phase = "results"
         elseif scan.phase == "nextListing" or scan.phase == "moreCommodity" or scan.phase == "moreItem" then
             local key = scan.listingKeys[scan.listingIndex]
-            panel.status:SetText(("Checking recipe listings, %d of %d"):format(scan.listingIndex, #scan.listingKeys))
+            Progress(("Refreshing recipe listings, %d of %d"):format(scan.listingIndex, #scan.listingKeys))
             if scan.phase == "moreCommodity" then
                 query, first = C_AuctionHouse.RequestMoreCommoditySearchResults, key.itemID
             elseif scan.phase == "moreItem" then
@@ -349,36 +386,51 @@ local function Advance(active)
     C_Timer.After(0.1, function() Advance(active) end)
 end
 
-local function StartScan(analyzeMarket)
+local function StartScan(scope, recipes, automatic)
+    if visit then visit.pending = false end
     if scan then
-        if scan.analyzeMarket == analyzeMarket then Finish("Stopped") end
+        if scan.scope == scope or (scan.automatic and scope == "prices") then Finish("Stopped") end
         return
     end
-    if not available or not AuctionHouseFrame:IsShown() then return end
-    if browseBusyUntil and GetTime() < browseBusyUntil then
-        panel.status:SetText("Previous search still processing")
-        panel.summary:SetText("Try refreshing again in a moment.")
-        DEFAULT_CHAT_FRAME:AddMessage("|cff6bcbbaProfessionKit:|r The previous browse request is still processing. Try again in a moment.")
-        return
-    end
+    if not available or not AuctionHouseFrame:IsShown() or panel.busy then return end
     local state = Auctionator.State or {}
-    if (state.IncrementalScanFrameRef and state.IncrementalScanFrameRef.doingFullScan)
+    local warning
+    if browseBusyUntil and GetTime() < browseBusyUntil then
+        warning = "The previous browse request is still processing. Try again in a moment."
+    elseif (state.IncrementalScanFrameRef and state.IncrementalScanFrameRef.doingFullScan)
         or (state.FullScanFrameRef and state.FullScanFrameRef.inProgress) then
-        panel.status:SetText("Wait for Auctionator’s full scan to finish.")
-        DEFAULT_CHAT_FRAME:AddMessage("|cff6bcbbaProfessionKit:|r Wait for Auctionator's full scan to finish.")
+        warning = "Wait for Auctionator's full scan to finish."
+    end
+    if warning then
+        if automatic then return end
+        if recipes then companion.Message(warning) else panel.summary:SetText(warning) end
+        DEFAULT_CHAT_FRAME:AddMessage("|cff6bcbbaProfessionKit:|r " .. warning)
         return
     end
-    panel.resultsFrame:Hide()
-    scan = CollectItems()
+    if scope == "auctionator" then
+        local native = AuctionatorConfigFrame and AuctionatorConfigFrame.ScanButton
+        if native and native:IsEnabled() then
+            native:Click()
+        else
+            DEFAULT_CHAT_FRAME:AddMessage("ProfessionKit: Auctionator's full scan is unavailable.")
+        end
+        return
+    end
+    scan = CollectItems(recipes)
     scan.marketKey = MarketKey(scan.auctionCutPercent)
-    scan.analyzeMarket = analyzeMarket
-    scan.phase = "next"
-    button:SetEnabled(not analyzeMarket)
-    panel.analysisButton:SetEnabled(analyzeMarket)
-    if analyzeMarket then panel.analysisButton:SetText("Stop analysis") else button:SetText("Stop refresh") end
-    panel.status:SetText("Waiting for the auction house")
-    panel.summary:SetText(("0 prices confirmed, %d items requested"):format(scan.count))
+    scan.scope, scan.automatic, scan.phase = scope, automatic, "next"
+    SetBusy(scope, recipes, automatic)
+    Progress("Waiting for the auction house")
+    if not recipes then panel.summary:SetText(("0 prices confirmed, %d items requested"):format(scan.count)) end
     Advance(scan)
+end
+
+function Auction.RefreshListings(scope, recipes, automatic)
+    if companion and not scan and #recipes > 0 then StartScan(scope, recipes, automatic) end
+end
+
+function Auction.StopListings()
+    if scan and scan.recipes then Finish("Stopped") end
 end
 
 local function PlaceHeaderButton()
@@ -395,7 +447,7 @@ end
 
 local function CreateButton()
     button = CreateFrame("Button", "ProfessionKitAuctionRefreshButton", AuctionHouseFrame, "UIPanelButtonTemplate")
-    button:SetSize(208, 24)
+    button:SetSize(149, 24)
     PlaceHeaderButton()
     local icon = addon.UI.CreateFieldKitIcon(button, 20, "OVERLAY")
     icon:SetPoint("LEFT", button, "LEFT", 5, 0)
@@ -404,15 +456,56 @@ local function CreateButton()
     label:ClearAllPoints()
     label:SetPoint("LEFT", icon, "RIGHT", 4, 0)
     label:SetWidth(button:GetWidth() - 5 - icon:GetWidth() - 4 - 6)
-    button:SetScript("OnClick", function() StartScan(false) end)
+    button:SetScript("OnClick", function() StartScan("prices") end)
     button:SetEnabled(false)
+    fullScanButton = CreateFrame("Button", "ProfessionKitFullScanButton", AuctionHouseFrame, "UIPanelButtonTemplate")
+    fullScanButton:SetSize(145, 24)
+    fullScanButton:SetPoint("RIGHT", button, "LEFT", -3, 0)
+    fullScanButton:SetFrameLevel(button:GetFrameLevel())
+    fullScanButton:SetText(fullScanLabel)
+    fullScanButton:SetEnabled(false)
+    fullScanButton:SetScript("OnClick", function() StartScan("auctionator") end)
+    fullScanButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(fullScanLabel)
+        GameTooltip:AddLine("Run Auctionator's full auction house price scan. This does not check market quantities or track sales.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    fullScanButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText(buttonLabel)
-        GameTooltip:AddLine(available and (scan and panel.status:GetText() or lastResult or "Look up recipes, materials and products for your professions.") or "Requires Auctionator and auction house browse searches.", 1, 1, 1, true)
+        GameTooltip:SetText(scan and scan.automatic and "Refreshing watched recipes" or buttonLabel)
+        if scan and scan.automatic then
+            GameTooltip:AddLine("Stop the automatic refresh for this visit.", 1, 1, 1)
+        else
+            GameTooltip:AddLine(available and "Update recorded prices for your professions’ materials, products and recipes." or "Requires Auctionator.", 1, 1, 1, true)
+        end
+        if scan or lastResult then GameTooltip:AddLine(scan and scan.progress or lastResult, 1, 0.82, 0.2, true) end
         GameTooltip:Show()
     end)
     button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+local function ObserveFullScans()
+    local bus = Auctionator.EventBus
+    local full = Auctionator.FullScan and Auctionator.FullScan.Events
+    local incremental = Auctionator.IncrementalScan and Auctionator.IncrementalScan.Events
+    if not (bus and bus.Register and full and incremental) then return end
+    local observer = {}
+    function observer:ReceiveEvent(event, value)
+        if event == full.ScanStart or event == incremental.ScanStart then
+            if visit then visit.pending = false end
+            if scan then Finish("Auctionator started a full scan") end
+            SetBusy("auctionator")
+        elseif event == full.ScanProgress or event == incremental.ScanProgress then
+            if type(value) == "number" then fullScanButton:SetText(("Scanning %d%%"):format(math.floor(value * 100))) end
+        elseif panel.busy and not scan then
+            browseBusyUntil = nil
+            SetBusy()
+        end
+    end
+    bus:Register(observer, {full.ScanStart, full.ScanProgress, full.ScanComplete, full.ScanFailed,
+        incremental.ScanStart, incremental.ScanProgress, incremental.ScanComplete, incremental.ScanFailed})
 end
 
 local function Attach()
@@ -422,25 +515,11 @@ local function Attach()
     if not (tabs and AuctionHouseFrame.Tabs and #AuctionHouseFrame.Tabs > 0 and Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.RegisterForDBUpdate
         and C_AuctionHouse and C_AuctionHouse.SearchForItemKeys) then return end
     panel = addon.AuctionPanel.Create()
-    panel.analysisButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    panel.analysisButton:SetSize(145, 24)
-    panel.analysisButton:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -16)
-    panel.analysisButton:SetText(analysisLabel)
-    panel.analysisButton:SetScript("OnClick", function() StartScan(true) end)
     tabs:CreateTab("ProfessionKit", panel, "ProfessionKit")
     panel.status:SetText("Profession prices")
     panel.summary:SetText("")
     panel:SetScript("OnShow", function()
-        local marketKey = MarketKey(addon.Client.AuctionCutPercent())
-        panel.market = ProfessionKitAuctionAnalysis and ProfessionKitAuctionAnalysis[marketKey]
-        if panel.market then addon.AuctionDemand.Restore(panel.market, marketKey) end
-        if not scan then
-            if panel.market then panel.summary:SetText(panel.market.summary) end
-            addon.AuctionPanel.RenderMargins(panel)
-        end
-    end)
-    panel:SetScript("OnHide", function()
-        if scan and scan.analyzeMarket then Finish("Stopped") end
+        if not scan or scan.recipes then addon.AuctionPanel.RenderMargins(panel) end
     end)
     -- The tab library hides and re-shows even the selected panel on another click.
     tabs:GetButton("ProfessionKit"):SetScript("OnClick", function()
@@ -454,36 +533,49 @@ local function Attach()
             local isBrowse = name == "SendBrowseQuery" or name == "SearchForItemKeys" or name == "SearchForFavorites" or name == "RequestMoreBrowseResults"
             hooksecurefunc(C_AuctionHouse, name, function()
                 if isBrowse then browseBusyUntil = GetTime() + 30 end
-                if scan and not ownQuery then Finish("Another AH search started") end
+                if not ownQuery then
+                    if visit then visit.pending = false end
+                    if scan then Finish("Another AH search started") end
+                end
             end)
         end
     end
     available = true
     button:SetEnabled(true)
+    fullScanButton:SetEnabled(true)
+    ObserveFullScans()
+    if companion then companion.Attach(tabs) end
 end
 
-auctionEvents:SetScript("OnEvent", function(_, event, addedResults, success)
+-- Both opening events can fire for the same interaction. Tie the delayed
+-- check to that visit so a fast close/reopen cannot revive an old request.
+local function OpenAuctionHouse()
+    Attach()
+    if visit or not available then return end
+    local current = {pending = true}
+    visit = current
+    if companion and not panel.busy then
+        companion.Open(function() return visit == current and current.pending and AuctionHouseFrame:IsVisible() end)
+    end
+end
+
+auctionEvents:SetScript("OnEvent", function(_, event, addedResults)
     if event == "ADDON_LOADED" then
         Attach()
     elseif event == "AUCTION_HOUSE_SHOW" or event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
-        if event == "AUCTION_HOUSE_SHOW" or addedResults == Enum.PlayerInteractionType.Auctioneer then Attach() end
+        if event == "AUCTION_HOUSE_SHOW" or addedResults == Enum.PlayerInteractionType.Auctioneer then OpenAuctionHouse() end
     elseif event == "AUCTION_HOUSE_CLOSED" then
-        browseBusyUntil = nil
+        visit, browseBusyUntil = nil, nil
         Finish("Auction house closed")
         if panel then
-            panel.market, panel.pendingNames, panel.page = nil, {}, 1
+            panel.page = 1
             panel.status:SetText("Profession prices")
             panel.summary:SetText("")
+            if panel.busy then SetBusy() end
         end
     elseif event == "AUCTION_HOUSE_BROWSE_FAILURE" then
         browseBusyUntil = nil
         Finish("Auction house browse failed")
-    elseif event == "ITEM_DATA_LOAD_RESULT" then
-        local market = panel and panel.market
-        if success and market and panel.pendingNames[addedResults] then
-            panel.pendingNames[addedResults] = nil
-            if panel:IsVisible() and not scan then addon.AuctionPanel.RenderMargins(panel) end
-        end
     elseif event == "BAG_UPDATE_DELAYED" or event == "SKILL_LINES_CHANGED" then
         if panel and panel:IsVisible() and not scan then addon.AuctionPanel.RenderMargins(panel) end
     elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "COMMODITY_SEARCH_RESULTS_ADDED"
@@ -495,7 +587,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, addedResults, success)
 end)
 for _, event in ipairs({"ADDON_LOADED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_BROWSE_FAILURE",
     "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED",
-    "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "BAG_UPDATE_DELAYED", "SKILL_LINES_CHANGED", "ITEM_DATA_LOAD_RESULT"}) do
+    "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "BAG_UPDATE_DELAYED", "SKILL_LINES_CHANGED"}) do
     auctionEvents:RegisterEvent(event)
 end
 Attach()

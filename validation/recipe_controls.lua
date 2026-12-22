@@ -41,6 +41,21 @@ harness.Check("Copper's vendor and AH totals share the output columns and fit ab
     and select(2, Position(UI.batchTotals)) - UI.batchTotals:GetHeight() - select(2, Position(UI.create)) == 22
     and UI.detailContentHeight + select(2, Position(UI.create)) - UI.create:GetHeight() == 8 and not UI.recipeStatus:IsShown())
 
+UI.quantity:SetText("10")
+harness.Snapshot("create-quantity")
+harness.Check("Create mirrors the entered quantity independently of Create all",
+    UI.create.label:GetText() == "Create [10]" and UI.createAll.label:GetText() == "Create all [40]")
+UI.plus:Click()
+harness.Check("The plus button updates the Create count", UI.create.label:GetText() == "Create [11]")
+UI.minus:Click()
+harness.Check("The minus button updates the Create count", UI.create.label:GetText() == "Create [10]")
+UI.quantity:SetText("99999")
+harness.Check("The five-digit quantity fits and an excessive amount stays disabled",
+    UI.create.label:GetText() == "Create [99999]" and UI.create.label:GetUnboundedStringWidth() <= UI.create.label:GetWidth() and not UI.create:IsEnabled())
+UI.quantity:SetText("")
+harness.Check("Empty quantity does not advertise a craft", UI.create.label:GetText() == "Create" and not UI.create:IsEnabled())
+UI.quantity:SetText("1")
+
 -- Reproduce the user's five Engineering rows, including unavailable and unpriced recipes.
 ButtonFor(2657):Click()
 UI.pinRecipe:Click()

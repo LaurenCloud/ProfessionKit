@@ -61,7 +61,7 @@ function Sources.SpellLoaded(recipeID)
     end
 end
 
-function Sources.WithCatalog(recipes, professionID, currentRank)
+function Sources.WithCatalog(recipes, professionID, currentRank, recipeFilter)
     local showUnlearned = currentRank ~= nil or addon.state.showUnlearned
     if not showUnlearned and not next(ProfessionKitDB.pinnedRecipes) then return recipes end
     local catalog = addon.recipeCatalog[professionID]
@@ -70,14 +70,15 @@ function Sources.WithCatalog(recipes, professionID, currentRank)
     for _, recipe in ipairs(recipes) do
         local entry = catalog and catalog[recipe.id]
         local requiredSkill = recipe.requiredSkill or (entry and entry.skill)
-        if not currentRank or (requiredSkill and requiredSkill <= currentRank) or (not requiredSkill and recipe.learned) then
+        local eligible = not currentRank or (requiredSkill and requiredSkill <= currentRank) or (not requiredSkill and recipe.learned)
+        if eligible and (not recipeFilter or recipeFilter[recipe.id]) then
             result[#result + 1] = recipe
         end
         seen[recipe.id] = true
     end
     if catalog and C_SpellBook and C_SpellBook.IsSpellKnown then
         local faction = UnitFactionGroup("player")
-        for id in pairs(showUnlearned and catalog or ProfessionKitDB.pinnedRecipes) do
+        for id in pairs(recipeFilter or (showUnlearned and catalog or ProfessionKitDB.pinnedRecipes)) do
             local entry = catalog[id]
             if entry and not seen[id] and (not currentRank or (entry.skill and entry.skill <= currentRank))
                 and (not entry.faction or entry.faction == faction) and not C_SpellBook.IsSpellKnown(id, Enum.SpellBookSpellBank.Player) then
@@ -161,19 +162,11 @@ function Sources.Describe(recipe, professionName)
     local merchantPrice = Sources.MerchantFavorPrice(entry)
     if merchantPrice then heading = "Recipe costs " .. merchantPrice end
     local nativeMethod = recipe.nativeSourceType and _G["BATTLE_PET_SOURCE_" .. recipe.nativeSourceType]
-    local query, mapLabel, itemName
-    if entry.teach then
-        itemName = C_Item.GetItemInfo(entry.teach) or DatabaseValue(ItemDB or LibQuestieDB and LibQuestieDB.Item, entry.teach, "name")
-        if itemName then
-            query = itemName
-        else
-            addon.Client.RequestMissingItem(entry.teach)
-            query = "where to learn " .. recipe.name
-        end
-    end
-    local npcDatabase = NpcDB or LibQuestieDB and LibQuestieDB.Npc
+    local questie = addon.Client.QuestieDatabase()
+    local itemName = entry.teach and addon.Client.ItemName(entry.teach)
+    local npcDatabase = questie and questie.Npc
     if dropped and entry.teach then
-        local drops = DatabaseValue(ItemDB or LibQuestieDB and LibQuestieDB.Item, entry.teach, "npcDrops")
+        local drops = DatabaseValue(questie and questie.Item, entry.teach, "npcDrops")
         if type(drops) == "number" then drops = {drops} end
         local names = {}
         for _, npcID in ipairs(drops or {}) do
@@ -193,7 +186,7 @@ function Sources.Describe(recipe, professionName)
                 local isQuest = group == "quests"
                 local id = isQuest and location.id or location.npc
                 local database = npcDatabase
-                if isQuest then database = QuestDB or LibQuestieDB and LibQuestieDB.Quest end
+                if isQuest then database = questie and questie.Quest end
                 local name = DatabaseValue(database, id, "name")
                 local zoneID = location.area or (location.areas and location.areas[1])
                 local zone = zoneID and zoneID > 0 and C_Map and C_Map.GetAreaInfo(zoneID)
@@ -203,11 +196,6 @@ function Sources.Describe(recipe, professionName)
                     if merchantPrice and not isQuest and location.faction then sourceLabel = location.faction .. " vendor" end
                     Add(sourceLabel, label .. (zone and (", " .. zone) or ""))
                     detailedMethods[isQuest and "quest" or "vendor"] = true
-                    if merchantPrice and not isQuest and name then
-                        query, mapLabel = name, "Find vendor on map"
-                    elseif not query then
-                        query = isQuest and ("quest #" .. id) or name
-                    end
                 end
             end
         end
@@ -240,9 +228,5 @@ function Sources.Describe(recipe, professionName)
         Add("Learn from", itemName)
         if not entry.bound then Add("Recipe on AH", addon.Model.Money(addon.Client.AuctionPrice(entry.teach), "?")) end
     end
-    if not query and trainer then
-        query, mapLabel = professionName .. " trainer", "Find trainers on map"
-    end
-    if not query and not entry.autoLearned and (sourceText or entry.teach) then query = "where to learn " .. recipe.name end
-    return rows, query, mapLabel or "Find on map", heading
+    return rows, heading, trainer
 end

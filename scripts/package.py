@@ -27,7 +27,7 @@ def main():
     addon_directory = PROJECT / "ProfessionKit"
     sources = sorted(path for path in addon_directory.iterdir() if path.is_file())
     for source in sources:
-        if source.suffix not in (".lua", ".toc") and source.name not in ("CraftWheel.tga", "ProfessionKit.tga", "MinimapIcon.tga"):
+        if source.suffix not in (".lua", ".toc") and source.name not in ("Bindings.xml", "CraftWheel.tga", "ProfessionKit.tga", "MinimapIcon.tga"):
             parser.error(f"Unexpected addon file: {source.name}")
         if hashlib.sha256(source.read_bytes()).hexdigest() != report["sourceHashes"].get(source.name):
             parser.error(f"Source changed after validation: {source.name}. Run validation again.")

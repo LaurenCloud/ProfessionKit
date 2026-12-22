@@ -104,7 +104,16 @@ function methods:SetChecked(checked) self.checked = not not checked end
 function methods:GetChecked() return self.checked end
 function methods:SetAlpha(alpha) self.alpha = alpha end
 function methods:GetAlpha() return self.alpha or 1 end
-function methods:CreateFontString(name) return Widget("FontString", name, self) end
+-- Approximate the native font hierarchy when measuring and previewing labels.
+function methods:CreateFontString(name, layer, template)
+    local label = Widget("FontString", name, self)
+    if template and template:find("^GameFont") then
+        label.fontSize = template:find("Large") and 16 or template:find("Small") and 11 or 13
+        if template:find("Normal") then label:SetTextColor(1, 0.82, 0) end
+        if template:find("Disable") then label:SetTextColor(0.63, 0.63, 0.63) end
+    end
+    return label
+end
 function methods:CreateTexture(name) return Widget("Texture", name, self) end
 function methods:CreateMaskTexture() return Widget("MaskTexture", nil, self) end
 function methods:AddMaskTexture(mask) self.mask = mask end
@@ -182,6 +191,14 @@ function methods:SetMouseClickEnabled(enabled) self.mouseClickEnabled = enabled 
 function methods:SetHitRectInsets(left, right, top, bottom) self.hitInsets = {left, right, top, bottom} end
 function methods:SetScale(scale) self.scale = scale end
 function methods:GetScale() return self.scale or 1 end
+function methods:GetLeft() return harness.windowLeft or 404 end
+function methods:GetTop() return harness.windowTop or 642 end
+function methods:SetAttribute(key, value)
+    assert(not harness.combat, "Protected attribute changed during combat")
+    self.attributes = self.attributes or {}
+    self.attributes[key] = value
+end
+function methods:GetAttribute(key) return self.attributes and self.attributes[key] end
 function methods:SetScrollChild(child) self.scrollChild = child end
 function methods:SetVerticalScroll(value) self.verticalScroll = value end
 function methods:CreateLine(name) return Widget("Line", name, self) end
@@ -237,6 +254,7 @@ function GetMoneyString(copper)
     return table.concat(parts, " ")
 end
 function InCombatLockdown() return harness.combat end
+function GetInventoryItemID() return nil end
 function UnitGUID(unit)
     if unit == "npc" then return harness.auctioneerGUID end
 end
@@ -345,7 +363,7 @@ harness.professions = {
 function GetProfessions() return 1, 2, nil, 4, 3, 5 end
 function GetProfessionInfo(index)
     local profession = harness.professions[index]
-    return profession.name, 136249, profession.rank, profession.maximum, 0, 0, profession.id
+    return profession.name, 136249, profession.rank, profession.maximum, 0, 0, profession.id, profession.bonus or 0
 end
 function harness.Item(id, name, sell, count, price)
     harness.items[id] = {name = name, sell = sell}
@@ -364,6 +382,7 @@ function harness.Recipe(id, profession, name, output, difficulty, gray, yield, m
         requirements = profession == 186 and {{name = "Forge", met = true}} or {}}
 end
 C_Item = {
+    GetItemInfoInstant = function(id) return id, "", "", "", 136249 end,
     GetItemInfo = function(id)
         local item = harness.items[id]
         if not item or item.uncached then return nil end

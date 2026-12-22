@@ -93,6 +93,16 @@ foreach ($file in Get-ChildItem -LiteralPath $sourceDirectory -File) {
     if ($sourceHash -ne $installedHash) { throw "Installed file differs: $destination" }
     $records += [pscustomobject]@{ File = $file.Name; SHA256 = $sourceHash }
 }
+# Retire superseded auction modules only after checking their backups.
+foreach ($name in @('AuctionBatches.lua', 'AuctionDemand.lua', 'MarketDetails.lua', 'MarketHistory.lua', 'MarketTrades.lua')) {
+    $oldFile = Join-Path $destinationDirectory $name
+    if ((Test-Path -LiteralPath (Join-Path $sourceDirectory $name)) -or -not (Test-Path -LiteralPath $oldFile -PathType Leaf)) { continue }
+    $backupFile = Join-Path (Join-Path $backupDirectory 'ProfessionKit') $name
+    if ((Get-Item -LiteralPath $oldFile).LinkType -or (Get-FileHash -LiteralPath $oldFile).Hash -ne (Get-FileHash -LiteralPath $backupFile).Hash) {
+        throw "Cannot verify the backup for $oldFile"
+    }
+    Remove-Item -LiteralPath $oldFile
+}
 foreach ($oldAddon in $previousAddons) {
     $archivePath = [IO.Path]::GetFullPath((Join-Path $backupDirectory $oldAddon.Name))
     if ($oldAddon.FullName -ne (Join-Path $addonDirectory $oldAddon.Name) -or $oldAddon.LinkType -or

@@ -156,15 +156,42 @@ local function ScrollRecipesWithWheel(_, delta)
     ShowRecipeScrollBarArtwork(UI.recipeScrollBar)
 end
 
-local function BuildRecipeScrollBar()
-    local bar = CreateFrame("Slider", nil, UI.list)
-    UI.recipeScrollBar = bar
-    bar:SetFrameLevel(UI.recipeListContent:GetFrameLevel() + 2)
+local function BuildListScrollBar(parent, onWheel)
+    local bar = CreateFrame("Slider", nil, parent)
     bar:SetWidth(padding)
     bar:SetOrientation("VERTICAL")
     bar:EnableMouse(true)
     bar:EnableMouseWheel(true)
-    bar:SetScript("OnMouseWheel", ScrollRecipesWithWheel)
+    bar:SetScript("OnMouseWheel", onWheel)
+    bar.track = parent:CreateTexture(nil, "ARTWORK")
+    bar.track:SetPoint("CENTER", bar, "CENTER")
+    bar.track:SetColorTexture(0.32, 0.29, 0.23, 1)
+    bar:SetThumbTexture("Interface\\Buttons\\WHITE8X8")
+    bar:GetThumbTexture():SetColorTexture(unpack(colors.border))
+    bar:Hide()
+    return bar
+end
+
+local function SizeListScrollBar(bar, height, maximumOffset, offset)
+    bar:SetShown(maximumOffset > 0)
+    if maximumOffset <= 0 then return end
+    bar.updating = true
+    if bar.maximumOffset ~= maximumOffset or bar:GetHeight() ~= height then
+        bar.maximumOffset = maximumOffset
+        bar:SetHeight(height)
+        bar.track:SetSize(3, height)
+        bar:GetThumbTexture():SetSize(7, math.min(height - 8, math.max(18, height * height / (height + maximumOffset))))
+        bar:SetMinMaxValues(0, maximumOffset)
+    end
+    if bar:GetValue() ~= offset then bar:SetValue(offset) end
+    bar.updating = false
+end
+
+local function BuildRecipeScrollBar()
+    local bar = BuildListScrollBar(UI.list, ScrollRecipesWithWheel)
+    UI.recipeScrollBar = bar
+    -- The selected tile covers the track as it joins the detail panel. The thumb stays draggable above it.
+    bar:SetFrameLevel(UI.recipeListContent:GetFrameLevel() + 2)
     bar:SetScript("OnMouseDown", function(self, button)
         if button ~= "LeftButton" then return end
         self.dragging = true
@@ -175,12 +202,6 @@ local function BuildRecipeScrollBar()
         self.dragging = false
         ShowRecipeScrollBarArtwork(self)
     end)
-    -- The selected tile covers the track as it joins the detail panel. The thumb stays draggable above it.
-    bar.track = UI.list:CreateTexture(nil, "ARTWORK")
-    bar.track:SetPoint("CENTER", bar, "CENTER")
-    bar.track:SetColorTexture(0.32, 0.29, 0.23, 1)
-    bar:SetThumbTexture("Interface\\Buttons\\WHITE8X8")
-    bar:GetThumbTexture():SetColorTexture(unpack(colors.border))
     bar:SetScript("OnValueChanged", function(self, value)
         if self.updating or value == UI.recipeScrollOffset then return end
         UI.recipeScrollOffset = value
@@ -188,7 +209,6 @@ local function BuildRecipeScrollBar()
     end)
     bar:SetScript("OnHide", HideRecipeScrollBarArtwork)
     HideRecipeScrollBarArtwork(bar)
-    bar:Hide()
 end
 
 local maximumRecipeSkill = {}
@@ -454,9 +474,10 @@ local function HideLinkTooltip(frame)
     if GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
 end
 
-local function SetTooltipLink(frame, link)
+function UI.SetTooltipLink(frame, link)
     frame:SetScript("OnEnter", ShowLinkTooltip)
     frame:SetScript("OnLeave", HideLinkTooltip)
+    frame:SetScript("OnHide", HideLinkTooltip)
     if frame.tooltipLink == link then return end
     frame.tooltipLink = link
     if GameTooltip:IsOwned(frame) then
@@ -466,6 +487,8 @@ end
 
 local function CreateRecipeButton(index)
     local button = Button(UI.recipeListContent, "", recipeTileWidth, compactRecipeHeight, padding, padding + (index - 1) * recipeRowStride, function(self)
+        UI.trainerProfessionID = nil
+        UI.mining.panel:Hide()
         addon.state.selected = self.recipe.id
         UI.RefreshList()
         addon.PrepareSelectedProfession()
@@ -510,6 +533,404 @@ function UI.CreateFieldKitIcon(parent, size, layer)
     mask:SetAllPoints(icon)
     icon:AddMaskTexture(mask)
     return icon
+end
+
+local function PinLocation(location)
+    if not (C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates) then return false end
+    if C_Map.CanSetUserWaypointOnMap and not C_Map.CanSetUserWaypointOnMap(location.mapID) then return false end
+    local point = UiMapPoint.CreateFromCoordinates(location.mapID, location.x / 100, location.y / 100)
+    C_Map.SetUserWaypoint(point)
+    return true
+end
+
+local function LevelRange(record)
+    if not record.minimum then return "-" end
+    if record.minimum == record.maximum then return "Lv " .. record.minimum end
+    return "Lv " .. record.minimum .. "-" .. record.maximum
+end
+
+local trainerRowHeight = 56
+local trainerRowStride = trainerRowHeight + listRowGap
+
+local function ScrollTrainers(view, offset)
+    view.offset = math.max(0, math.min(offset, view.maximumOffset))
+    Place(view.content, view.viewport, 0, -view.offset)
+    if view.maximumOffset > 0 and view.scrollBar:GetValue() ~= view.offset then view.scrollBar:SetValue(view.offset) end
+end
+
+local function LayoutTrainers(view, height)
+    view.panel:SetHeight(height)
+    local top = view.upgrade and 66 or 42
+    if view.find:IsShown() then top = top + 30 end
+    local visibleHeight = height - top - padding
+    local contentHeight = math.max(1, #view.entries * trainerRowStride - listRowGap)
+    view.maximumOffset = math.max(0, contentHeight - visibleHeight)
+    view.offset = math.min(view.offset, view.maximumOffset)
+    Place(view.viewport, view.panel, padding, top)
+    view.viewport:SetHeight(visibleHeight)
+    view.content:SetHeight(contentHeight)
+    Place(view.scrollBar, view.panel, detailWidth - padding - 3, top)
+    view.scrollBar.track:SetShown(view.maximumOffset > 0)
+    SizeListScrollBar(view.scrollBar, visibleHeight, view.maximumOffset, view.offset)
+    ScrollTrainers(view, view.offset)
+end
+
+local function BuildTrainerRow(view, index)
+    local row = Panel(view.content, view.content:GetWidth(), trainerRowHeight, 0, (index - 1) * trainerRowStride, colors.inset)
+    row.name = Text(row, "", 186, 10, 6, 13, colors.accent)
+    row.title = Text(row, "", 210, 10, 22, 11)
+    row.zone = Text(row, "", 286, 10, 36, 11, colors.muted)
+    row.flight = CreateFrame("Frame", nil, row)
+    row.flight:SetSize(15, 15)
+    Place(row.flight, row, 10, 34)
+    row.flight:EnableMouse(true)
+    row.flight.icon = row.flight:CreateTexture(nil, "ARTWORK")
+    row.flight.icon:SetTexture("Interface\\Minimap\\Tracking\\FlightMaster")
+    row.flight.icon:SetSize(15, 15)
+    Place(row.flight.icon, row.flight, 0, 0)
+    row.upgrade = Text(row, "", 132, 170, 6, 11)
+    row.cap = Text(row, "", 106, 196, 22, 11)
+    row.upgrade:SetJustifyH("RIGHT")
+    row.cap:SetJustifyH("RIGHT")
+    row.rankHint = CreateFrame("Frame", nil, row)
+    row.rankHint:SetSize(100, 18)
+    Place(row.rankHint, row, 202, 3)
+    row.rankHint:EnableMouse(true)
+    Hint(row.rankHint, "No rank data", "QuestieDB lists this trainer, but the Forever catalog has no rank upgrades recorded for them. Their title alone doesn't tell us their training cap.")
+    row.name:SetWordWrap(false)
+    row.title:SetWordWrap(false)
+    row.zone:SetWordWrap(false)
+    row.pin = Button(row, "Pin", 54, 26, 312, 15, function(self)
+        if not self.trainer or UI.trainerProfessionID ~= addon.state.professionID then return end
+        local success, placed = pcall(PinLocation, self.trainer)
+        view.feedback:SetText(success and placed and "Map pin set" or "Pin failed")
+    end, "row", 12)
+    view.rows[index] = row
+    return row
+end
+
+local function ShowTrainerLocation(row, trainer)
+    local master = trainer.flightMaster
+    row.flight:SetShown(master ~= nil)
+    local left = master and 29 or 10
+    Place(row.zone, row, left, 36)
+    row.zone:SetWidth(302 - left)
+    row.zone:SetText(trainer.x and ("%s    %.1f, %.1f"):format(trainer.zone, trainer.x, trainer.y) or trainer.zone)
+    row.zone:SetTextColor(unpack(trainer.localZone and colors.materialsAvailable or colors.muted))
+    if master then
+        local destination = trainer.mapID == 1457 and "Rut'theran Village" or trainer.zone
+        local details = ("%s    %.1f, %.1f"):format(master.name, master.x, master.y)
+        if trainer.flightDistance then
+            details = details .. ("\nAbout %d yards from %s in a straight line."):format(math.floor(trainer.flightDistance + 0.5), trainer.name)
+        elseif trainer.mapID == 1457 then
+            details = details .. "\nPortal to Darnassus."
+        end
+        Hint(row.flight, "Flight point in " .. destination, details)
+    end
+end
+
+local function RenderTrainers(view)
+    local upgrade = view.upgrade
+    view.find:Hide()
+    view.firstSource = nil
+    for index = 1, math.max(#view.rows, #view.entries) do
+        local row = view.rows[index] or BuildTrainerRow(view, index)
+        local trainer = view.entries[index]
+        row:SetShown(trainer ~= nil)
+        row.pin.trainer = trainer and trainer.x and trainer or nil
+        row.pin:SetShown(row.pin.trainer ~= nil)
+        if trainer then
+            ShowTrainerLocation(row, trainer)
+            row.rankHint:SetShown(not trainer.teachingCap and not trainer.offersUpgrade)
+            local cap = trainer.teachingCap and "Trains to " .. trainer.teachingCap or "No rank data"
+            local status = ""
+            if trainer.offersUpgrade then
+                status = "Teaches " .. upgrade.name
+                if upgrade.book then status, cap = "Sells book", "Unlocks " .. upgrade.maximum end
+                if upgrade.quest then status, cap = "Offers quest", "Unlocks " .. upgrade.maximum end
+                if not view.firstSource then view.firstSource = index end
+            elseif trainer.teachingCap and upgrade and not upgrade.book and not upgrade.quest then
+                status = "No " .. upgrade.name .. " listed"
+            end
+            row.upgrade:SetText(status)
+            row.upgrade:SetTextColor(unpack(trainer.offersUpgrade and colors.materialsAvailable or colors.muted))
+            row.cap:SetText(cap)
+            row.cap:SetTextColor(unpack((trainer.offersUpgrade or trainer.teachingCap) and colors.text or colors.muted))
+            Place(row.cap, row, 196, status == "" and 6 or 22)
+            local firstLine = status == "" and row.cap or row.upgrade
+            row.name:SetWidth(282 - math.ceil(firstLine:GetUnboundedStringWidth()))
+            row.name:SetText(trainer.name)
+            row.name:SetFont(STANDARD_TEXT_FONT, 13, "")
+            if row.name:GetUnboundedStringWidth() > row.name:GetWidth() then row.name:SetFont(STANDARD_TEXT_FONT, 11, "") end
+            row.title:SetWidth(status == "" and 282 or 282 - math.ceil(row.cap:GetUnboundedStringWidth()))
+            row.title:SetText(trainer.title or (trainer.offersUpgrade and upgrade.quest and "Quest giver") or "")
+            Hint(row.pin, trainer.name, "Set a map pin in " .. trainer.zone .. ". This replaces your current pin.")
+        end
+    end
+    if view.firstSource and view.firstSource > 1 then
+        view.find.label:SetText("Show " .. view.entries[view.firstSource].name)
+        view.find:Show()
+    end
+    LayoutTrainers(view, view.panel:GetHeight())
+end
+
+local function ShowTrainerList(view, profession, upgrade)
+    view.entries, view.offset = {}, 0
+    view.feedback:SetText("")
+    Place(view.feedback, view.panel, upgrade and 316 or 242, upgrade and 39 or 14)
+    view.summary:SetShown(upgrade ~= nil)
+    view.heading:SetFont(STANDARD_TEXT_FONT, 16, "")
+    if upgrade then
+        local name = upgrade.name .. " " .. profession.name
+        local action = "Train " .. name
+        if upgrade.quest then
+            action = "Complete " .. upgrade.quest
+        elseif upgrade.book then
+            local book = addon.Client.ItemName(upgrade.book)
+            action = "Buy " .. (book or (name .. " book"))
+        end
+        view.heading:SetText(action)
+        local details = {(upgrade.quest or upgrade.book) and (name .. " to " .. upgrade.maximum) or ("New cap " .. upgrade.maximum)}
+        if upgrade.cost then details[#details + 1] = "Base cost " .. Model.Money(upgrade.cost) end
+        if upgrade.level > 0 then details[#details + 1] = "Requires level " .. upgrade.level end
+        view.summary:SetText(table.concat(details, "    "))
+        view.summary:SetFont(STANDARD_TEXT_FONT, 12, "")
+        if view.summary:GetUnboundedStringWidth() > view.summary:GetWidth() then view.summary:SetFont(STANDARD_TEXT_FONT, 11, "") end
+    else
+        view.heading:SetText(profession.name .. " trainers")
+    end
+    if view.heading:GetUnboundedStringWidth() > view.heading:GetWidth() then view.heading:SetFont(STANDARD_TEXT_FONT, 13, "") end
+    view.message:SetText("Looking up trainers…")
+    RenderTrainers(view)
+    addon.Trainers.List(profession.id, upgrade, function(entries)
+        if UI.trainerProfessionID ~= profession.id or view.upgrade ~= upgrade then return end
+        view.entries = entries or {}
+        view.message:SetText(not entries and "Trainer data unavailable." or (#view.entries == 0 and "No friendly trainers found." or ""))
+        RenderTrainers(view)
+    end)
+end
+
+local function ToggleTrainers()
+    local profession = UI.selectedProfession
+    if not profession then return end
+    if UI.trainerProfessionID then
+        UI.trainerProfessionID = nil
+        UI.RefreshList()
+        return
+    end
+    UI.trainerProfessionID = profession.id
+    if UI.equippedPicker then UI.equippedPicker:Hide() end
+    UI.RefreshList()
+end
+
+local function BuildTrainers()
+    local view = {rows = {}}
+    UI.trainers = view
+    view.toggle = Button(UI.workspace, "Trainers", 68, 28, 192, 9, ToggleTrainers, "row", 12)
+    local panel = Panel(UI.workspace, detailWidth, 384, recipeListWidth + 2 * padding, padding, colors.recipeDetail, selectedPanelBackdrop)
+    panel:Hide()
+    view.panel = panel
+    view.heading = Text(panel, "", 310, padding, 13, 16, colors.accent)
+    view.summary = Text(panel, "", 300, padding, 39, 12, colors.materialsAvailable)
+    view.back = Button(panel, "Back", 66, 24, 328, 8, ToggleTrainers, "row", 12)
+    view.feedback = Text(panel, "", 78, 242, 14, 11, colors.accent)
+    view.feedback:SetJustifyH("RIGHT")
+    view.find = Button(panel, "", 250, 24, padding, 60, function()
+        if view.firstSource then ScrollTrainers(view, (view.firstSource - 1) * trainerRowStride) end
+    end, "row", 12)
+    view.viewport = CreateFrame("Frame", nil, panel)
+    view.viewport:SetWidth(detailWidth - padding * 2 - 7)
+    view.viewport:SetClipsChildren(true)
+    view.message = Text(view.viewport, "", 360, 0, 12, 13, colors.muted)
+    view.content = CreateFrame("Frame", nil, view.viewport)
+    view.content:SetWidth(view.viewport:GetWidth())
+    local function OnWheel(_, delta)
+        ScrollTrainers(view, view.offset - delta * trainerRowStride)
+    end
+    panel:EnableMouseWheel(true)
+    panel:SetScript("OnMouseWheel", OnWheel)
+    view.scrollBar = BuildListScrollBar(panel, OnWheel)
+    view.scrollBar:SetScript("OnValueChanged", function(self, value)
+        if not self.updating and view.offset ~= value then ScrollTrainers(view, value) end
+    end)
+end
+
+local function BuildMiningNodes()
+    local view = {rows = {}}
+    UI.mining = view
+    local panel = Panel(UI.workspace, detailWidth, 384, recipeListWidth + 2 * padding, padding, colors.recipeDetail, selectedPanelBackdrop)
+    panel:Hide()
+    view.panel = panel
+    local function ToggleNodes()
+        UI.trainerProfessionID = nil
+        panel:SetShown(not panel:IsShown())
+        UI.RefreshList()
+    end
+    view.toggle = Button(UI.workspace, "Nodes", 70, 28, 116, 9, ToggleNodes, "row", 12)
+    view.back = Button(panel, "Back", 66, 24, 328, 8, ToggleNodes, "row", 12)
+    Text(panel, "Mining nodes", 290, padding, 13, 16, colors.accent)
+    view.summary = Text(panel, "", 382, padding, 37, 12, colors.text)
+    Text(panel, "Node", 194, padding, 59, 12, colors.accent)
+    Text(panel, "Required skill", 90, 208, 59, 12, colors.accent):SetJustifyH("RIGHT")
+    Text(panel, "Status", 90, 304, 59, 12, colors.accent):SetJustifyH("RIGHT")
+    for index, node in ipairs(addon.Gathering.MiningNodes) do
+        local row = CreateFrame("Frame", nil, panel)
+        row:SetSize(382, 20)
+        row:SetPoint("TOPLEFT", panel, "TOPLEFT", padding, -76 - (index - 1) * 20)
+        row:EnableMouse(true)
+        row.icon = row:CreateTexture(nil, "ARTWORK")
+        row.icon:SetSize(16, 16)
+        row.icon:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -2)
+        row.name = Text(row, node.name, 199, 22, 3, 12)
+        row.skill = Text(row, node.skill, 58, 228, 3, 12)
+        row.skill:SetJustifyH("RIGHT")
+        row.status = Text(row, "", 90, 292, 3, 12)
+        row.status:SetJustifyH("RIGHT")
+        UI.SetTooltipLink(row, "item:" .. node.itemID)
+        view.rows[index] = row
+    end
+end
+
+local function UpdateMiningNodes(profession)
+    local view = UI.mining
+    local skill = profession.rank + profession.bonus
+    local nextSkill
+    for index, node in ipairs(addon.Gathering.MiningNodes) do
+        local row = view.rows[index]
+        local remaining = node.skill - skill
+        if remaining > 0 and not nextSkill then nextSkill = node.skill end
+        local canMine = remaining <= 0
+        local color = canMine and colors.text or node.skill == nextSkill and colors.accent or colors.muted
+        row.name:SetTextColor(unpack(color))
+        row.skill:SetTextColor(unpack(color))
+        row.status:SetTextColor(unpack(canMine and colors.materialsAvailable or color))
+        row.status:SetText(canMine and "Can mine" or remaining .. " more")
+        local icon = select(5, C_Item.GetItemInfoInstant(node.itemID))
+        row.icon:SetTexture(icon or 134400)
+        row.icon:SetDesaturated(not canMine)
+    end
+    local bonus = profession.bonus > 0 and (" (+" .. profession.bonus .. " bonus)") or ""
+    local summary = "Mining " .. skill .. bonus .. "  -  "
+    if not nextSkill then
+        summary = summary .. "All listed nodes unlocked"
+    elseif nextSkill > 300 then
+        summary = summary .. "Obsidian requires bonus skill"
+    else
+        summary = summary .. "Next unlock at " .. nextSkill
+    end
+    view.summary:SetText(summary)
+end
+
+local function BuildGathering()
+    local view = {steps = {}}
+    UI.gathering = view
+    view.toggle = Button(UI.workspace, "Recipes", 70, 28, 116, 9, function()
+        UI.trainerProfessionID = nil
+        addon.state.gatheringRecipes = UI.showingGathering and addon.state.professionID or nil
+        UI.Refresh()
+    end, "row", 12)
+    view.progress = Panel(UI.workspace, recipeListWidth, 350, padding, 46, colors.inset)
+    local panel = view.progress
+    view.heading = Text(panel, "", 320, 16, 15, 12, colors.muted)
+    view.current = Text(panel, "", 324, 16, 36, 18, colors.materialsAvailable)
+    view.bar = CreateFrame("StatusBar", nil, panel, "BackdropTemplate")
+    view.bar:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -68)
+    view.bar:SetSize(322, 12)
+    view.bar:SetBackdrop({bgFile = "Interface\\Buttons\\WHITE8X8"})
+    view.bar:SetBackdropColor(0.18, 0.15, 0.1, 1)
+    view.bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    view.bar:SetStatusBarColor(1, 0.72, 0.12)
+    view.nextGoal = Text(panel, "", 322, 16, 91, 12)
+    view.unlocks = Panel(UI.workspace, detailWidth, 382, recipeListWidth + padding * 2, padding, colors.recipeDetail, selectedPanelBackdrop)
+    Text(view.unlocks, "Required skill", 105, 16, 16, 12, colors.accent)
+    view.column = Text(view.unlocks, "", 250, 130, 16, 12, colors.accent)
+    for index = 1, 12 do
+        local top = 48 + (index - 1) * 27
+        view.steps[index] = {skill = Text(view.unlocks, "", 100, 16, top, 13), name = Text(view.unlocks, "", 260, 130, top, 13)}
+    end
+    view.rangeHeading = Text(panel, "", 322, 16, 15, 12, colors.accent)
+    view.segments = {}
+    for index, color in ipairs({colors.materialsAvailable, colors.accent, colors.trainingCap}) do
+        local fill = panel:CreateTexture(nil, "ARTWORK")
+        fill:SetColorTexture(color[1], color[2], color[3], 1)
+        local label = Text(panel, "", 64, 0, 57, 11, color)
+        label:SetJustifyH("CENTER")
+        view.segments[index] = {fill = fill, label = label}
+    end
+end
+
+local function UpdateSkinningRange(view)
+    local bands = view.bands
+    view.rangeHeading:SetShown(bands ~= nil)
+    if bands then view.rangeHeading:SetText("Estimated skill-up range    " .. LevelRange(bands)) end
+    -- Narrow bands at low ranks still need room for the full label.
+    local rightLimit = 322
+    for index = #view.segments, 1, -1 do
+        local segment = view.segments[index]
+        local band = bands and bands[index]
+        local visible = band and band.minimum ~= nil or false
+        segment.fill:SetShown(visible)
+        segment.label:SetShown(visible)
+        if visible then
+            local widthPerLevel = 322 / (bands.maximum - bands.minimum + 1)
+            local left = math.floor((band.minimum - bands.minimum) * widthPerLevel + 0.5)
+            local right = math.floor((band.maximum - bands.minimum + 1) * widthPerLevel + 0.5)
+            Place(segment.fill, view.progress, 16 + left, 38)
+            segment.fill:SetSize(right - left - (right == 322 and 0 or 2), 11)
+            local labelWidth = segment.label:GetWidth()
+            local labelLeft = math.max(0, math.min(rightLimit - labelWidth, (left + right - labelWidth) / 2))
+            Place(segment.label, view.progress, 16 + labelLeft, 57)
+            rightLimit = labelLeft
+            segment.label:SetText(band.label .. "\n" .. LevelRange(band))
+        end
+    end
+end
+
+local function UpdateGathering(profession)
+    local view = UI.gathering
+    local skinning = profession.id == 393
+    local steps, current, skill = addon.Gathering.Progress(profession)
+    local nextStep = steps[current + 1]
+    local bonus = profession.bonus > 0 and ("   (+" .. profession.bonus .. " bonus)") or ""
+    local capped = profession.rank >= profession.maximum
+    view.bands = skinning and not capped and addon.Gathering.SkinningBands(profession) or nil
+    view.heading:SetText((skinning and "Highest skinnable level" or "Latest herbs unlocked") .. bonus)
+    view.current:SetText(steps[current][2])
+    UpdateSkinningRange(view)
+    view.bar:SetShown(not skinning)
+    local headingTop = view.bands and 108 or 15
+    Place(view.heading, view.progress, 16, headingTop)
+    Place(view.current, view.progress, 16, headingTop + 21)
+    Place(view.nextGoal, view.progress, 16, skinning and headingTop + 51 or 91)
+    view.progress:SetHeight(skinning and headingTop + 85 or 126)
+    view.column:SetText(skinning and "Creature level" or "Herb")
+    view.bar:SetMinMaxValues(0, math.max(1, profession.maximum))
+    view.bar:SetValue(profession.rank)
+    local message
+    local upgrade = addon.Trainers.NextRank(profession)
+    if upgrade then
+        message = "Train " .. upgrade.name .. " " .. profession.name .. " to reach " .. upgrade.maximum .. "."
+    elseif nextStep then
+        local remaining = nextStep[1] - skill
+        message = remaining .. (remaining == 1 and " point to " or " points to ") .. nextStep[2] .. " at " .. nextStep[1]
+    else
+        message = "All listed skill requirements met."
+    end
+    view.nextGoal:SetText(message)
+    local start = math.max(1, math.min(current - 2, #steps - #view.steps + 1))
+    for index, line in ipairs(view.steps) do
+        local step = steps[start + index - 1]
+        local visible = step ~= nil
+        line.skill:SetShown(visible)
+        line.name:SetShown(visible)
+        if visible then
+            local color = step == steps[current] and colors.materialsAvailable or step[1] < skill and colors.muted or colors.text
+            line.skill:SetText(step[1])
+            line.name:SetText(step[2])
+            line.skill:SetTextColor(unpack(color))
+            line.name:SetTextColor(unpack(color))
+        end
+    end
 end
 
 function UI.Build()
@@ -582,9 +1003,11 @@ function UI.Build()
         button.station:Hide()
         UI.professionButtons[index] = button
     end
-    local professionLevelWidth = 136
-    UI.title = Text(UI.workspace, "Choose a profession", recipeListWidth - professionLevelWidth - padding, padding, padding, 21, colors.accent)
-    UI.rank = Text(UI.workspace, "", professionLevelWidth, padding + recipeListWidth - professionLevelWidth, padding + 4, 13, colors.accent)
+    BuildTrainers()
+    BuildMiningNodes()
+    local professionLevelWidth = 102
+    UI.title = Text(UI.workspace, "Choose a profession", 178, padding, padding, 21, colors.accent)
+    UI.rank = Text(UI.workspace, "", professionLevelWidth, padding + recipeListWidth - professionLevelWidth, padding + 4, 12, colors.accent)
     UI.rank:SetJustifyH("RIGHT")
     UI.search = Edit(UI.workspace, recipeListWidth - 104, 28, padding, 44, 6)
     UI.searchPlaceholder = Text(UI.search, "Search recipes", recipeListWidth - 116, 0, 0, 11, colors.muted)
@@ -611,7 +1034,7 @@ function UI.Build()
         UI.recipeScrollOffset = 0
         UI.RefreshList()
     end)
-    Text(UI.workspace, "Sort", 28, padding, 85, 11, colors.muted)
+    UI.sortLabel = Text(UI.workspace, "Sort", 28, padding, 85, 11, colors.muted)
     local function SortButton(label, sort, width, left)
         return Button(UI.workspace, label, width, 30, left, 76, function()
             if addon.state.professionID == 333 then addon.state.enchantingSort = sort
@@ -666,6 +1089,7 @@ function UI.Build()
     UI.craftWheel = CreateCraftWheel(UI.list)
     UI.listEmpty = Text(UI.list, "Open a profession to load recipes.", recipeListWidth - 32, 16, 16, 13, colors.muted)
     UI.listCount = Text(UI.workspace, "", recipeListWidth, 14, 620, 10, colors.muted)
+    BuildGathering()
     UI.detail = Panel(UI.workspace, detailWidth, 366, recipeListWidth + padding * 2, padding, colors.recipeDetail, selectedPanelBackdrop)
     UI.outputIcon = UI.detail:CreateTexture(nil, "ARTWORK")
     UI.outputIcon:SetSize(detailHeaderIconSize, detailHeaderIconSize)
@@ -697,12 +1121,7 @@ function UI.Build()
     UI.sourceContent:SetWidth(UI.sourceScroll:GetWidth())
     UI.sourceScroll:SetScrollChild(UI.sourceContent)
     UI.sourceRows = {}
-    UI.sourceMap = Button(UI.detail, "Find on map", 150, 28, padding, materialsTop, function()
-        if UI.selectedRecipe and not UI.selectedRecipe.learned and UI.mapQuery and SlashCmdList.MAPSEEK then
-            SlashCmdList.MAPSEEK(UI.mapQuery)
-            if WorldMapFrame and WorldMapFrame:IsShown() then UI.frame:Hide() end
-        end
-    end)
+    UI.sourceTrainers = Button(UI.detail, "View trainers", 126, 28, padding, materialsTop, ToggleTrainers, "row", 12)
     UI.materialScroll = CreateFrame("ScrollFrame", nil, UI.detail, "UIPanelScrollFrameTemplate")
     UI.materialScroll:SetSize(detailWidth - padding * 2, materialRowHeight)
     UI.materialScroll:SetPoint("TOPLEFT", 12, -materialsTop)
@@ -767,8 +1186,8 @@ function UI.Build()
         if pressedProfession and (pressedProfession ~= addon.state.professionID or pressedRecipe ~= addon.state.selected) then return end
         addon.Craft(button == UI.createAll)
     end
-    UI.createAll = CraftButton(132, "Create all", CreateClicked)
-    UI.create = CraftButton(88, "Create", CreateClicked)
+    UI.createAll = CraftButton(120, "Create all", CreateClicked)
+    UI.create = CraftButton(100, "Create", CreateClicked)
     for _, button in ipairs({UI.create, UI.createAll}) do
         button:SetScript("OnMouseDown", function(self, mouseButton)
             if mouseButton == "LeftButton" and self:IsEnabled() then
@@ -856,6 +1275,8 @@ function UI.Build()
         if UI.resizeStartHeight then UI.LayoutWindow() end
     end)
     frame:SetScript("OnHide", function()
+        UI.trainerProfessionID = nil
+        UI.mining.panel:Hide()
         FinishResize()
         addon.Closed()
     end)
@@ -924,21 +1345,8 @@ local function PreferredWindowHeight()
     return ProfessionKitDB.windowHeight
 end
 
-function UI.LayoutWindow()
-    local navigationBottom = professionListTop + (UI.professionCount or 0) * professionRowStride
-    local craftingHeight = addon.state.craftRequest and craftingPanelHeight + padding or 0
-    local minimumHeight = workspaceTop + padding + math.max(recipeListTop + 86, UI.detailContentHeight + padding * 2 + craftingHeight, navigationBottom)
-    local maximumHeight = math.max(minimumHeight, MaximumWindowHeight())
-    if UI.minimumWindowHeight ~= minimumHeight or UI.maximumWindowHeight ~= maximumHeight then
-        UI.minimumWindowHeight, UI.maximumWindowHeight = minimumHeight, maximumHeight
-        UI.frame:SetResizeBounds(windowWidth, minimumHeight, windowWidth, maximumHeight)
-    end
+local function LayoutRecipeList(workspaceHeight, craftingHeight)
     local contentHeight = UI.recipeContentHeight
-    local lastAutomaticRow = UI.recipeLayouts and UI.recipeLayouts[defaultMaximumVisibleRecipes]
-    local automaticListHeight = lastAutomaticRow and UI.recipeTops[defaultMaximumVisibleRecipes] + lastAutomaticRow.height + recipeListTopInset + padding or contentHeight
-    local automaticHeight = workspaceTop + padding + recipeListTop + automaticListHeight + padding
-    local windowHeight = math.max(minimumHeight, math.min(PreferredWindowHeight() or automaticHeight, maximumHeight))
-    local workspaceHeight = windowHeight - workspaceTop - padding
     local availableListHeight = workspaceHeight - recipeListTop - padding
     local canScroll = contentHeight - availableListHeight > 0.5
     local listHeight = canScroll and availableListHeight - 14 - padding or contentHeight
@@ -950,12 +1358,38 @@ function UI.LayoutWindow()
     local maximumDetailHeight = workspaceHeight - padding * 2 - craftingHeight
     UI.RenderRecipeRows(maximumDetailHeight, viewportHeight, contentHeight - listHeight)
     UI.detail:SetHeight(math.max(UI.detailContentHeight, UI.selectedRecipeBottom or 0))
+end
+
+function UI.LayoutWindow()
+    local navigationBottom = professionListTop + (UI.professionCount or 0) * professionRowStride
+    local craftingHeight = addon.state.craftRequest and craftingPanelHeight + padding or 0
+    local contentMinimum = UI.showingGathering and 408 or math.max(recipeListTop + 86, UI.detailContentHeight + padding * 2)
+    if UI.trainerProfessionID or UI.mining.panel:IsShown() then contentMinimum = math.max(contentMinimum, 408) end
+    local minimumHeight = workspaceTop + padding + math.max(contentMinimum + craftingHeight, navigationBottom)
+    local maximumHeight = math.max(minimumHeight, MaximumWindowHeight())
+    if UI.minimumWindowHeight ~= minimumHeight or UI.maximumWindowHeight ~= maximumHeight then
+        UI.minimumWindowHeight, UI.maximumWindowHeight = minimumHeight, maximumHeight
+        UI.frame:SetResizeBounds(windowWidth, minimumHeight, windowWidth, maximumHeight)
+    end
+    local automaticHeight = minimumHeight
+    if not UI.showingGathering then
+        local lastAutomaticRow = UI.recipeLayouts and UI.recipeLayouts[defaultMaximumVisibleRecipes]
+        local automaticListHeight = lastAutomaticRow and UI.recipeTops[defaultMaximumVisibleRecipes] + lastAutomaticRow.height + recipeListTopInset + padding or UI.recipeContentHeight
+        automaticHeight = workspaceTop + padding + recipeListTop + automaticListHeight + padding
+    end
+    local windowHeight = math.max(minimumHeight, math.min(PreferredWindowHeight() or automaticHeight, maximumHeight))
+    local workspaceHeight = windowHeight - workspaceTop - padding
+    if UI.trainerProfessionID then LayoutTrainers(UI.trainers, workspaceHeight - padding * 2 - craftingHeight) end
+    if not UI.showingGathering then
+        LayoutRecipeList(workspaceHeight, craftingHeight)
+    end
     UI.workspace:SetHeight(workspaceHeight)
     UI.navigation:SetHeight(workspaceHeight)
     if not UI.resizeStartHeight and math.abs(UI.frame:GetHeight() - windowHeight) > 0.001 then UI.frame:SetHeight(windowHeight) end
     local scale = math.min(1, (UIParent:GetWidth() - 40) / windowWidth, (UIParent:GetHeight() - 60) / windowHeight)
     if math.abs(UI.frame:GetScale() - scale) > 0.000001 then UI.frame:SetScale(scale) end
     UI.RefreshCraftPanel()
+    if UI.showingFishing then addon.Fishing.PositionActions() end
 end
 
 local function PlaceOutput(headingTop)
@@ -1005,9 +1439,9 @@ function UI.Layout(recipe, statusPadding)
         local visibleHeight = math.min(sourceHeight, 186)
         UI.sourceScroll:SetHeight(visibleHeight)
         UI.sourceScroll.ScrollBar:SetShown(sourceHeight > visibleHeight)
-        local mapTop = sourceTop + visibleHeight + padding
-        Place(UI.sourceMap, UI.detail, padding, mapTop)
-        UI.detailContentHeight = mapTop + (UI.sourceMap:IsShown() and UI.sourceMap:GetHeight() + padding or 0)
+        local trainerTop = sourceTop + visibleHeight + padding
+        Place(UI.sourceTrainers, UI.detail, padding, trainerTop)
+        UI.detailContentHeight = trainerTop + (UI.sourceTrainers:IsShown() and UI.sourceTrainers:GetHeight() + padding or 0)
         UI.LayoutWindow()
         return
     end
@@ -1099,8 +1533,17 @@ function UI.MissingRequirements(requirements)
     return table.concat(missing, ", ")
 end
 
+local function SetCraftLabel(button, text)
+    local label = button.label
+    if label:GetText() == text then return end
+    label:SetFontObject(GameFontNormal)
+    label:SetText(text)
+    if label:GetUnboundedStringWidth() > label:GetWidth() then label:SetFont(STANDARD_TEXT_FONT, 11, "") end
+end
+
 function UI.RefreshCraftButtons()
     if not UI.create then return end
+    if UI.showingGathering then UI.LayoutWindow(); return end
     local recipe = UI.selectedRecipe
     local current = addon.Client.OpenInfo()
     UI.liveCraftSource = current ~= nil and current.professionID == addon.state.professionID
@@ -1113,11 +1556,15 @@ function UI.RefreshCraftButtons()
     local valid, reason = Model.CraftAllowed(recipe, count, previewProfessionID, addon.state.professionID, InCombatLockdown())
     if valid then valid, reason = addon.Targets.Validate(recipe) end
     UI.create:Available(valid and not addon.state.crafting)
-    UI.create.label:SetText(recipe and recipe.isEnchant and "Enchant" or "Create")
+    local createLabel = recipe and recipe.isEnchant and "Enchant" or "Create"
+    if recipe and recipe.canCreateMultiple and not recipe.isEnchant and UI.quantity:GetText() ~= "" then
+        createLabel = "Create [" .. UI.quantity:GetText() .. "]"
+    end
+    SetCraftLabel(UI.create, createLabel)
     local batchCount = Model.MaximumCraftCount(recipe)
     local allValid = recipe and recipe.canCreateMultiple and Model.CraftAllowed(recipe, batchCount, previewProfessionID, addon.state.professionID, InCombatLockdown())
     UI.createAll:Available(allValid and not addon.state.crafting)
-    UI.createAll.label:SetText("Create all [" .. batchCount .. "]")
+    SetCraftLabel(UI.createAll, "Create all [" .. batchCount .. "]")
     local missing = UI.MissingRequirements(recipe and recipe.requirements or {})
     UI.missingRequirements = missing
     local controlsVisible = #missing == 0 and recipe ~= nil and recipe.learned and not recipe.unsupported
@@ -1244,6 +1691,54 @@ end
 function UI.RefreshList(revealSelection, refreshCatalog)
     if not UI.frame then return end
     local state = addon.state
+    local fishing = state.professionID == 356
+    local gathering = UI.selectedProfession and UI.selectedProfession.id == state.professionID and (fishing or addon.Gathering.Supports(state.professionID))
+    UI.showingGathering = gathering and state.gatheringRecipes ~= state.professionID
+    UI.showingFishing = UI.showingGathering and fishing
+    local trainers = UI.trainers
+    local available = UI.selectedProfession and addon.Trainers.Available(state.professionID)
+    if not available or UI.trainerProfessionID ~= state.professionID then UI.trainerProfessionID = nil end
+    local showTrainers = UI.trainerProfessionID ~= nil
+    local mining = UI.selectedProfession and UI.selectedProfession.id == 186 and state.professionID == 186
+    UI.mining.toggle:SetShown(not not mining)
+    if not mining or showTrainers then UI.mining.panel:Hide() end
+    local showNodes = UI.mining.panel:IsShown()
+    UI.mining.toggle:Active(showNodes)
+    if showNodes then UpdateMiningNodes(UI.selectedProfession) end
+    trainers.toggle:SetShown(not not available)
+    trainers.toggle:Active(showTrainers)
+    trainers.panel:SetShown(showTrainers)
+    if showTrainers then
+        local upgrade = addon.Trainers.NextRank(UI.selectedProfession)
+        if trainers.professionID ~= state.professionID or trainers.upgrade ~= upgrade then
+            trainers.professionID, trainers.upgrade = state.professionID, upgrade
+            ShowTrainerList(trainers, UI.selectedProfession, upgrade)
+        end
+    else
+        trainers.professionID = nil
+    end
+    UI.gathering.toggle:SetShown(not not gathering)
+    UI.gathering.toggle.label:SetText(UI.showingGathering and "Recipes" or (fishing and "Fishing" or "Progress"))
+    UI.gathering.progress:SetShown(UI.showingGathering and not fishing or false)
+    UI.gathering.unlocks:SetShown(UI.showingGathering and not fishing and not showTrainers or false)
+    if UI.showingFishing and not UI.fishing then
+        UI.fishing = addon.Fishing.Build(UI.workspace, Panel, Text, Button, Hint, colors, selectedPanelBackdrop)
+    end
+    if UI.fishing then
+        UI.fishing.lures:SetShown(not showTrainers)
+        UI.fishing.frame:SetShown(not not UI.showingFishing)
+    end
+    UI.detail:SetShown(not UI.showingGathering and not showTrainers and not showNodes)
+    for _, control in ipairs({UI.search.background, UI.showUnlearned, UI.sortLabel, UI.skillSort, UI.list}) do
+        control:SetShown(not UI.showingGathering)
+    end
+    if UI.showingGathering then
+        for _, control in ipairs({UI.equipmentSort, UI.priceSort, UI.marginSort, UI.listCount, UI.skillSlider, UI.loadRecipes}) do control:Hide() end
+        UI.rows, UI.selectedRecipe = {}, nil
+        if UI.showingFishing then addon.Fishing.Refresh() else UpdateGathering(UI.selectedProfession) end
+        UI.LayoutWindow()
+        return
+    end
     UI.showUnlearned:SetChecked(state.showUnlearned == true)
     local maximumSkill = state.showUnlearned and UI.skillSlider.stops and UI.skillSlider.stops[UI.skillSlider:GetValue()]
     for index, label in ipairs(UI.skillSlider.labels) do
@@ -1343,7 +1838,13 @@ function UI.RefreshList(revealSelection, refreshCatalog)
     if state.openFailure and #state.recipes == 0 then
         UI.listEmpty:SetText(state.openFailure)
     elseif state.browsingProfession and #state.recipes == 0 then
-        UI.listEmpty:SetText(state.craftRequest and "Recipes unavailable until this batch ends." or "No saved recipes.")
+        if state.craftRequest then
+            UI.listEmpty:SetText("Recipes unavailable until this batch ends.")
+        elseif InCombatLockdown() then
+            UI.listEmpty:SetText("No saved recipes. Load recipes after combat.")
+        else
+            UI.listEmpty:SetText("No saved recipes.")
+        end
     elseif maximumSkill and not state.loading and #UI.rows == 0 and #state.recipes > 0 then
         UI.listEmpty:SetText("No matches up to skill " .. maximumSkill .. ". Raise Max skill or choose All.")
     elseif not state.loading and #UI.rows == 0 and state.query == "" and not state.showUnlearned and addon.recipeCatalog[state.professionID] then
@@ -1365,23 +1866,9 @@ function UI.RenderRecipeRows(maximumDetailHeight, height, maximumOffset)
         offset = math.min(revealTop, math.max(offset, bottomLimit))
         UI.revealRecipeIndex = nil
     end
-    local contentHeight = UI.recipeContentHeight - recipeListTopInset - padding
     offset = math.max(0, math.min(offset, maximumOffset))
     UI.recipeScrollOffset = offset
-    local bar = UI.recipeScrollBar
-    bar:SetShown(maximumOffset > 0)
-    if maximumOffset > 0 then
-        bar.updating = true
-        if bar.maximumOffset ~= maximumOffset or bar:GetHeight() ~= height then
-            bar.maximumOffset = maximumOffset
-            bar:SetHeight(height)
-            bar.track:SetSize(3, height)
-            bar:GetThumbTexture():SetSize(7, math.min(height - 8, math.max(18, height * height / contentHeight)))
-            bar:SetMinMaxValues(0, maximumOffset)
-        end
-        if bar:GetValue() ~= offset then bar:SetValue(offset) end
-        bar.updating = false
-    end
+    SizeListScrollBar(UI.recipeScrollBar, height, maximumOffset, offset)
     if not UI.recipeRowsDirty and UI.renderedOffset == offset and UI.renderedHeight == height and UI.renderedDetailLimit == maximumDetailHeight then return end
     UI.recipeRowsDirty = false
     UI.renderedOffset, UI.renderedHeight, UI.renderedDetailLimit = offset, height, maximumDetailHeight
@@ -1411,7 +1898,7 @@ function UI.RenderRecipeRows(maximumDetailHeight, height, maximumOffset)
             tooltipLink = recipe.outputLink
             if recipe.isEnchant or not tooltipLink then tooltipLink = "spell:" .. recipe.id end
         end
-        SetTooltipLink(button.iconHover, tooltipLink)
+        UI.SetTooltipLink(button.iconHover, tooltipLink)
         button:SetShown(recipe ~= nil)
         if recipe then
             local top = UI.recipeTops[rowIndex] - offset
@@ -1425,7 +1912,7 @@ function UI.RenderRecipeRows(maximumDetailHeight, height, maximumOffset)
             if isSelected then button.selectionStripe:SetSize(3, recipeRowHeight - 8) end
             local visibleBottom = recipeListTop + recipeListTopInset + math.min(top + recipeRowHeight, height)
             -- A low row beside an active batch still has its selection outline.
-            local connectsToDetail = isSelected and visibleBottom <= maximumDetailHeight
+            local connectsToDetail = isSelected and UI.detail:IsShown() and visibleBottom <= maximumDetailHeight
             -- Extend the artwork to the detail panel, but end the clickable tile at the scrollbar gutter.
             local connectorExtension = connectsToDetail and padding * 2 or 0
             button:SetWidth(recipeTileWidth + connectorExtension)
@@ -1534,16 +2021,13 @@ function UI.Detail(recipe)
     if UI.materialNotice:IsShown() then
         UI.materialNotice:SetText(showMaterialRows and "Additional reagent details unavailable." or "Reagent details unavailable.")
     end
-    UI.mapQuery = nil
+    UI.sourceTrainers:Hide()
     if unlearned then
-        local details, query, label, heading = addon.RecipeSources.Describe(recipe, UI.title:GetText())
+        local details, heading, trainer = addon.RecipeSources.Describe(recipe, UI.title:GetText())
+        UI.sourceTrainers:SetShown(trainer and UI.trainers.toggle:IsShown())
         UI.sourceHeading:SetText(heading)
         ShowSourceRows(details)
-        UI.mapQuery = query
-        UI.sourceMap.label:SetText(label)
-        if query then Hint(UI.sourceMap, label, "Search MapSeek for " .. query .. ".") end
     end
-    UI.sourceMap:SetShown(UI.mapQuery ~= nil and type(SlashCmdList.MAPSEEK) == "function")
     UI.pinRecipe:SetShown(recipe ~= nil)
     local pinned = recipe and ProfessionKitDB.pinnedRecipes[recipe.id]
     UI.pinRecipe.label:SetText(pinned and "Unpin recipe" or "Pin recipe")
@@ -1564,7 +2048,7 @@ function UI.Detail(recipe)
             row.icon:SetTexture(reagent.icon or 134400)
             row.vendor:SetText(Model.Money(reagent.vendorBuy))
             row.auction:SetText(Model.Money(reagent.auction, "?"))
-            SetTooltipLink(row, reagent.link)
+            UI.SetTooltipLink(row, reagent.link)
             row:Show()
         end
     end
@@ -1616,7 +2100,7 @@ function UI.Detail(recipe)
         local vendor, auction = OutputSalePrices(recipe)
         UI.outputRow.vendor:SetText(vendor)
         UI.outputRow.auction:SetText(auction)
-        SetTooltipLink(UI.outputRow, recipe.outputLink)
+        UI.SetTooltipLink(UI.outputRow, recipe.outputLink)
     end
     local priceAge = ""
     if recipe and recipe.auction and recipe.age ~= nil then
@@ -1688,7 +2172,7 @@ function UI.ToggleEquippedPicker()
         button.label:SetText(item.name)
         button.icon:SetTexture(item.icon or 134400)
         button:Show()
-        SetTooltipLink(button, item.link)
+        UI.SetTooltipLink(button, item.link)
     end
     frame.empty:SetShown(#items == 0)
     frame.scroll:SetShown(#items > 0)
@@ -1719,6 +2203,8 @@ end
 
 function UI.Refresh(revealSelection)
     UI.Build()
+    UI.displayedCombatLockdown = InCombatLockdown()
+    UI.native:Available(not UI.displayedCombatLockdown)
     local professions = addon.Client.Professions()
     UI.professionCount = #professions
     local selectedProfession
@@ -1729,8 +2215,7 @@ function UI.Refresh(revealSelection)
             button.profession = profession
             button.label:SetText(profession.name)
             local levelLabel = "Level " .. profession.rank
-            local milestones = addon.professionSkillMilestones[profession.id]
-            local atTrainingCap = milestones and profession.rank == profession.maximum and profession.maximum > 0 and profession.maximum < milestones[#milestones]
+            local atTrainingCap = addon.Trainers.NextRank(profession) ~= nil
             if atTrainingCap then levelLabel = levelLabel .. "/" .. profession.maximum end
             button.rank:SetText(levelLabel)
             button.rank:SetTextColor(unpack(atTrainingCap and colors.trainingCap or colors.muted))
